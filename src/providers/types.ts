@@ -8,6 +8,7 @@ export type ProviderId =
   | "cursor"
   | "devin"
   | "grok"
+  | "kimi"
   | "kilo"
   | "ollama"
   | "opencode-go"

@@ -59,6 +59,7 @@ ICONS = {
     "cursor": "⬡",
     "devin": "◇",
     "grok": "✦",
+    "kimi": "K",
     "kilo": "◆",
     "ollama": "◉",
     "opencode-go": "▣",
@@ -67,11 +68,11 @@ ICONS = {
 }
 
 # Services with no CLI sign-in: their API key is found on the machine or added in Settings (scripts/keys.ts).
-KEYED_PROVIDERS = ["openrouter", "zai"]
+KEYED_PROVIDERS = ["kimi", "openrouter", "zai"]
 # Every provider the widget offers, in the order the settings list them.
 PROVIDER_NAMES = {
     "antigravity": "Antigravity", "claude": "Claude", "codex": "Codex", "copilot": "Copilot", "cursor": "Cursor", "devin": "Devin", "grok": "Grok",
-    "kilo": "Kilo", "ollama": "Ollama", "opencode-go": "OpenCode Go", "openrouter": "OpenRouter", "zai": "Z.ai",
+    "kimi": "Kimi", "kilo": "Kilo", "ollama": "Ollama", "opencode-go": "OpenCode Go", "openrouter": "OpenRouter", "zai": "Z.ai",
 }
 
 
@@ -223,6 +224,7 @@ LIGHT_DARK = {
     "claude": ("#D97757", "#D97757"),
     "codex": ("#0F8A6C", "#3DBE9C"),
     "copilot": ("#8250DF", "#A371F7"),
+    "kimi": ("#BE185D", "#F472B6"),
     "kilo": ("#A68A00", "#F2D33C"),
     "devin": ("#2563EB", "#60A5FA"),
     "openrouter": ("#4F46E5", "#818CF8"),

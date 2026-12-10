@@ -13,12 +13,12 @@ $RefreshMinutes = 5
 $StateDir = Join-Path $env:APPDATA 'usage-widget'
 $StatePath = Join-Path $StateDir 'widget.json'
 $ProviderNames = [ordered]@{
-  antigravity = 'Antigravity'; claude = 'Claude'; codex = 'Codex'; copilot = 'Copilot'; cursor = 'Cursor'; devin = 'Devin'; grok = 'Grok'; kilo = 'Kilo'
+  antigravity = 'Antigravity'; claude = 'Claude'; codex = 'Codex'; copilot = 'Copilot'; cursor = 'Cursor'; devin = 'Devin'; grok = 'Grok'; kimi = 'Kimi'; kilo = 'Kilo'
   ollama = 'Ollama'; 'opencode-go' = 'OpenCode Go'; openrouter = 'OpenRouter'; zai = 'Z.ai'
 }
 $Icons = @{
   antigravity = [string][char]0x25B3; claude = [string][char]0x273B; codex = [string][char]0x25CE; copilot = [string][char]0x25C8; cursor = [string][char]0x2B21
-  devin = [string][char]0x25C7; grok = [string][char]0x2726; kilo = [string][char]0x25C6; ollama = [string][char]0x25C9
+  devin = [string][char]0x25C7; grok = [string][char]0x2726; kimi = 'K'; kilo = [string][char]0x25C6; ollama = [string][char]0x25C9
   'opencode-go' = [string][char]0x25A3; openrouter = [string][char]0x21C4; zai = [string][char]0x25B2
 }
 # The providers' own marks (assets/providers/*.svg, one path each); the glyphs above stand in for any without one.
@@ -70,7 +70,7 @@ $C = if ($light) {
 }
 $Accents = @{
   antigravity = $(if ($light) { '#1A73E8' } else { '#8AB4F8' }); claude = '#D97757'; codex = $(if ($light) { '#0F8A6C' } else { '#3DBE9C' }); copilot = $(if ($light) { '#8250DF' } else { '#A371F7' }); cursor = $C.Text
-  devin = $(if ($light) { '#2563EB' } else { '#60A5FA' }); grok = $C.Text; kilo = $(if ($light) { '#A68A00' } else { '#F2D33C' }); ollama = $C.Text
+  devin = $(if ($light) { '#2563EB' } else { '#60A5FA' }); grok = $C.Text; kimi = $(if ($light) { '#BE185D' } else { '#F472B6' }); kilo = $(if ($light) { '#A68A00' } else { '#F2D33C' }); ollama = $C.Text
   'opencode-go' = $C.Text; openrouter = $(if ($light) { '#4F46E5' } else { '#818CF8' }); zai = $(if ($light) { '#0E7490' } else { '#22D3EE' })
 }
 function Brush([string]$hex) { [System.Windows.Media.BrushConverter]::new().ConvertFromString($hex) }
@@ -1989,7 +1989,7 @@ function Restart-Widget {
 # OpenRouter and Z.ai have no CLI login: scripts\keys.ts finds the key the other tools on this PC already use, or
 # keeps one pasted in Settings once the service has accepted it. The key reaches node in an environment variable,
 # never on a command line. Same script as on macOS and Linux.
-$KeyedProviders = @('openrouter', 'zai')
+$KeyedProviders = @('kimi', 'openrouter', 'zai')
 $script:keys = @{}
 $script:keysProc = $null
 $script:keysReady = $false

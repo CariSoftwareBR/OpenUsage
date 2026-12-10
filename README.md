@@ -120,7 +120,7 @@ No accounts, no API keys for most tools, no `npm install`. Refreshes itself ever
 <details>
 <summary><b>Do I need API keys?</b></summary>
 <br>
-No, for almost every tool: the widget reads the sign-in the tool itself saved. OpenRouter and Z.ai have no CLI sign-in, so their key is picked up from OpenCode, Kilo, Crush or Claude Code when they already use one, or added once in ⚙ Settings.
+No, for almost every tool: the widget reads the sign-in the tool itself saved. OpenRouter and Z.ai have no CLI sign-in, and Kimi Code's expires every 15 minutes, so their key is picked up from OpenCode, Kilo, Crush or Claude Code when they already use one, or added once in ⚙ Settings.
 </details>
 
 <details>
