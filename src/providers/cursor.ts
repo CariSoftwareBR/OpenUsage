@@ -171,42 +171,80 @@ async function sameAccountAgent(editorUser: string | undefined): Promise<string 
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
 
-async function usageSummary(token: string, signal?: AbortSignal) {
+function sessionHeaders(token: string): Record<string, string> {
   const user = jwtSubject(token)
   if (!user) throw new ProviderError("unrecognized Cursor token")
-  return getJson(
-    "https://cursor.com/api/usage-summary",
-    {
-      signal,
-      headers: {
-        Cookie: `WorkosCursorSessionToken=${user}%3A%3A${token}`,
-        Accept: "application/json",
-        Origin: "https://cursor.com",
-        Referer: "https://cursor.com/dashboard",
-      },
-    },
-    "Cursor",
-  )
+  return {
+    Cookie: `WorkosCursorSessionToken=${user}%3A%3A${token}`,
+    Accept: "application/json",
+    Origin: "https://cursor.com",
+    Referer: "https://cursor.com/dashboard",
+  }
 }
 
-function toUsage(body: any): ProviderUsage {
+async function usageSummary(token: string, signal?: AbortSignal) {
+  return getJson("https://cursor.com/api/usage-summary", { signal, headers: sessionHeaders(token) }, "Cursor")
+}
+
+/**
+ * The dashboard's own meter. Since late 2026 included usage can run on a short
+ * (weekly) period that usage-summary does not report: it stays on the monthly
+ * billing cycle and shows 0%. Optional: a failure here keeps the summary card.
+ */
+async function currentPeriod(token: string, signal?: AbortSignal): Promise<any> {
+  return getJson(
+    "https://cursor.com/api/dashboard/get-current-period-usage",
+    {
+      signal,
+      method: "POST",
+      headers: { ...sessionHeaders(token), "Content-Type": "application/json" },
+      body: "{}",
+    },
+    "Cursor",
+  ).catch(() => undefined)
+}
+
+async function fetchUsage(token: string, signal?: AbortSignal): Promise<ProviderUsage> {
+  const [summary, period] = await Promise.all([usageSummary(token, signal), currentPeriod(token, signal)])
+  return toUsage(summary, period)
+}
+
+const DAY = 24 * 60 * 60 * 1000
+
+function periodWindow(period: any): UsageWindow | undefined {
+  const usage = period?.planUsage
+  if (period?.enabled === false || typeof usage?.totalPercentUsed !== "number") return undefined
+  const start = toMillis(period.billingCycleStart)
+  const resetsAt = toMillis(period.billingCycleEnd)
+  const days = start && resetsAt ? (resetsAt - start) / DAY : undefined
+  const label = days && days <= 8 ? "Weekly" : "Billing Cycle"
+  return { label, usedPct: clampPct(usage.totalPercentUsed), resetsAt }
+}
+
+function toUsage(body: any, period?: any): ProviderUsage {
   const windows: UsageWindow[] = []
   const extras: UsageExtra[] = []
   const resetsAt = toMillis(body?.billingCycleEnd)
+  const meter = periodWindow(period)
+  if (meter) windows.push(meter)
   const plan = body?.individualUsage?.plan
-  if (plan?.enabled !== false && plan) {
+  if (plan && plan.enabled !== false) {
     const pct =
       typeof plan.totalPercentUsed === "number"
         ? plan.totalPercentUsed
         : plan.limit
           ? (plan.used / plan.limit) * 100
           : 0
-    windows.push({ label: "Billing Cycle", usedPct: clampPct(pct), resetsAt })
+    // Next to the dashboard meter, usage-summary's share is the monthly pool: shown
+    // only when it is a different cycle with something in it, so a stale 0% never
+    // sits beside the real meter.
+    if (!meter) windows.push({ label: "Billing Cycle", usedPct: clampPct(pct), resetsAt })
+    else if (meter.resetsAt !== resetsAt && pct > 0) windows.push({ label: "Monthly", usedPct: clampPct(pct), resetsAt })
     // totalPercentUsed is measured against plan + bonus, so show the combined spend.
     const b = plan.breakdown
     if (typeof b?.total === "number" && b.bonus > 0)
       extras.push({ label: "Used", value: `${dollars(b.total)} (${dollars(b.bonus)} bonus)` })
-    else if (typeof plan.used === "number" && typeof plan.limit === "number" && plan.limit > 0)
+    else if (typeof plan.used === "number" && typeof plan.limit === "number" && plan.limit > 0 && (!meter || plan.used > 0))
       extras.push({ label: "Included", value: `${dollars(plan.used)} / ${dollars(plan.limit)}` })
   }
   const onDemand = body?.individualUsage?.onDemand
@@ -228,7 +266,7 @@ function toUsage(body: any): ProviderUsage {
 async function fetchAgentOnly(signal: AbortSignal | undefined, ifMissing: ProviderError): Promise<ProviderUsage> {
   const agent = await agentToken()
   if (!usable(agent)) throw ifMissing
-  return toUsage(await usageSummary(agent, signal))
+  return fetchUsage(agent, signal)
 }
 
 /** Sealed editor token. The editor session wins; the CLI is only a same-account fallback. */
@@ -242,7 +280,7 @@ async function fetchSealed(stored: string, signal?: AbortSignal): Promise<Provid
   let last: unknown
   for (let i = 0; i < tokens.length; i++) {
     try {
-      return toUsage(await usageSummary(tokens[i]!, signal))
+      return await fetchUsage(tokens[i]!, signal)
     } catch (error) {
       last = error
       const rejected = error instanceof ProviderError && error.message.includes("sign in again")
@@ -271,7 +309,7 @@ export const cursor: Provider = {
     // Plain JWT: the original path. No CLI file and no process spawn.
     if (stored && !stored.startsWith(SAFE_PREFIX)) {
       if (!jwtSubject(stored)) throw new ProviderError("unrecognized Cursor token")
-      return toUsage(await usageSummary(stored, signal))
+      return fetchUsage(stored, signal)
     }
     if (stored?.startsWith(SAFE_PREFIX)) return fetchSealed(stored, signal)
     // Editor database present, but nobody is signed in. Don't borrow another login.
