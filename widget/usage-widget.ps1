@@ -388,6 +388,17 @@ function Render-Normal {
       $bar = New-Fill $w.usedPct $(if ($lv) { $lv } else { $C.Muted }) $index
       $bar.Margin = '0,5,0,0'
       $section.Children.Add($bar) | Out-Null
+
+      # Under the limit's bar: how much of its time is gone, and where the limit is heading.
+      $time = Get-TimeText $w
+      if ($time) {
+        $note = New-Text $time.text $time.color 11
+        $note.VerticalAlignment = 'Center'
+        $note.Margin = '8,0,0,0'
+        $line = New-Row (New-Fill (Get-TimeGone $w) $C.Muted $index 3 -Plain) $note
+        $line.Margin = '0,5,0,0'
+        $section.Children.Add($line) | Out-Null
+      }
     }
     foreach ($x in $u.extras) {
       $row = New-Row (New-Text $x.label $C.Muted 12.5) (New-Text $x.value $C.Text 12.5)
@@ -437,6 +448,57 @@ function Get-ShortAccount($u) {
   if ($u.account) { return ([string]$u.account) -replace '@.*$', '' }
   if ([string]$u.name -match '\((.+)\)$') { return $Matches[1] }
   return ''
+}
+
+# How much of a window's time has gone, 0..100, from when it opened to when it resets; nothing when either end is unknown.
+function Get-TimeGone($w) {
+  if ($null -eq $w.startedAt -or $null -eq $w.resetsAt) { return $null }
+  $start = [double]$w.startedAt; $end = [double]$w.resetsAt
+  if ($end -le $start) { return $null }
+  # Doubles on purpose: with whole numbers .NET picks the integer overloads, which round the share or overflow.
+  $gone = ([DateTimeOffset]::Now.ToUnixTimeMilliseconds() - $start) / ($end - $start) * 100
+  [math]::Max([double]0, [math]::Min([double]100, [double]$gone))
+}
+
+# Where a window's time is on its meter: the share gone, or the share left, like the numbers.
+function Get-TimeMark($w) {
+  $gone = Get-TimeGone $w
+  if ($null -eq $gone) { return $null }
+  $share = if ($script:display -eq 'used') { $gone } else { 100 - $gone }
+  [double]$share / 100
+}
+
+# At a limit's pace so far: @{ byReset = percent used by the time it resets; runsOut = when it runs out, if that is
+# over 100 }. Nothing before the window is 2% old (too soon to say), once it has reset, been used up or left untouched.
+function Get-Pace($w) {
+  $gone = Get-TimeGone $w
+  $used = [double]$w.usedPct
+  if ($null -eq $gone -or $gone -lt 2 -or $used -le 0 -or $used -ge 100) { return $null }
+  $start = [double]$w.startedAt; $end = [double]$w.resetsAt
+  if ([DateTimeOffset]::Now.ToUnixTimeMilliseconds() -ge $end) { return $null }
+  $byReset = $used / $gone * 100
+  $runsOut = if ($byReset -gt 100) { $start + ($end - $start) * (100 / $byReset) } else { $null }
+  return @{ byReset = $byReset; runsOut = $runsOut }
+}
+
+# "time 41% gone · on pace for 90%": how much of a window's time is gone and where its limit is heading, in red
+# when it won't last to its reset at this pace.
+function Get-TimeText($w) {
+  $gone = Get-TimeGone $w
+  if ($null -eq $gone) { return $null }
+  $left = $script:display -ne 'used'
+  $parts = @("time {0}% {1}" -f [math]::Round($(if ($left) { 100 - $gone } else { $gone })), $(if ($left) { 'left' } else { 'gone' }))
+  $color = $C.Muted
+  $pace = Get-Pace $w
+  if ($pace) {
+    if ($null -ne $pace.runsOut) {
+      $parts += "runs out $(Format-ResetShort $pace.runsOut)"
+      $color = $C.Error
+    } else {
+      $parts += "on pace for {0}%{1}" -f [math]::Round($(if ($left) { 100 - $pace.byReset } else { $pace.byReset })), $(if ($left) { ' left' } else { '' })
+    }
+  }
+  return @{ text = ($parts -join "  $([char]0x00B7)  "); color = $color }
 }
 
 # A circular arc drawn as the dashed stroke of an ellipse, so the dash offset can be animated from its last value.
@@ -491,11 +553,16 @@ function New-Ring($u, [double]$size = 42) {
   if ($slots.long) {
     $lv = Level $slots.long.usedPct
     $g.Children.Add((New-Arc $size $t (Get-ArcPct $slots.long.usedPct) $(if ($lv) { $lv } else { $C.Muted }) "$key|long")) | Out-Null
+    # Where the window's time is: a tick across its arc.
+    $tick = Get-TimeMark $slots.long
+    if ($null -ne $tick) { $g.Children.Add((New-RingTick $size $size $t $tick)) | Out-Null }
   }
   if ($slots.short) {
     $lv = Level $slots.short.usedPct
     $d = if ($both) { $inner } else { $size }
     $g.Children.Add((New-Arc $d $t (Get-ArcPct $slots.short.usedPct) $(if ($lv) { $lv } else { $C.Text }) "$key|short")) | Out-Null
+    $tick = Get-TimeMark $slots.short
+    if ($null -ne $tick) { $g.Children.Add((New-RingTick $size $d $t $tick)) | Out-Null }
   }
   if (-not $slots.short -and -not $slots.long) {
     # Only a balance (credits, say) and nothing wrong: a "$" rather than the warning mark.
@@ -505,6 +572,22 @@ function New-Ring($u, [double]$size = 42) {
   }
   if (@($slots.short, $slots.long) | Where-Object { $_ -and $_.usedPct -ge 80 }) { Add-Glow $g $C.Error }
   return $g
+}
+
+# A short line across a ring of stroke $t at fraction $p of its turn, from the top like the arcs: where a window's
+# time is. With Stretch None a Line is drawn from its own points, so it goes straight into the ring's grid.
+function New-RingTick([double]$size, [double]$d, [double]$t, [double]$p) {
+  $c = $size / 2
+  $a = -[math]::PI / 2 + 2 * [math]::PI * $p
+  $r = ($d - $t) / 2
+  $line = New-Object System.Windows.Shapes.Line
+  $line.X1 = $c + ($r - $t / 2 - 1.5) * [math]::Cos($a); $line.Y1 = $c + ($r - $t / 2 - 1.5) * [math]::Sin($a)
+  $line.X2 = $c + ($r + $t / 2 + 1.5) * [math]::Cos($a); $line.Y2 = $c + ($r + $t / 2 + 1.5) * [math]::Sin($a)
+  $line.Stroke = Brush $C.Text
+  $line.StrokeThickness = 1.5
+  $line.Stretch = 'None'
+  $line.HorizontalAlignment = 'Left'; $line.VerticalAlignment = 'Top'
+  return $line
 }
 
 # Everything the ring leaves out, as a small table: the account and plan, then per limit what's used and when it
@@ -568,6 +651,17 @@ function New-Tip($u) {
         & $put $rt 2
       }
       $r++
+      # Under the limit: how much of its time is gone, and where the limit is heading.
+      $time = Get-TimeText $w
+      if ($time) {
+        $grid.RowDefinitions.Add((New-Object System.Windows.Controls.RowDefinition)) | Out-Null
+        $note = New-Text $time.text $time.color 11
+        $note.Margin = '0,0,0,4'
+        [System.Windows.Controls.Grid]::SetRow($note, $r)
+        [System.Windows.Controls.Grid]::SetColumnSpan($note, 3)
+        $grid.Children.Add($note) | Out-Null
+        $r++
+      }
     }
     foreach ($x in @($u.extras)) {
       $grid.RowDefinitions.Add((New-Object System.Windows.Controls.RowDefinition)) | Out-Null
@@ -827,10 +921,16 @@ function New-BarRing($u) {
   if ($slots.long) {
     $lv = Level $slots.long.usedPct
     $g.Children.Add((New-Arc $size $t (Get-ArcPct $slots.long.usedPct) $(if ($lv) { $lv } else { $C.Muted }) "$key|long")) | Out-Null
+    # Where the window's time is: a tick across its arc.
+    $tick = Get-TimeMark $slots.long
+    if ($null -ne $tick) { $g.Children.Add((New-RingTick $size $size $t $tick)) | Out-Null }
   }
   if ($slots.short) {
     $lv = Level $slots.short.usedPct
-    $g.Children.Add((New-Arc $(if ($both) { $inner } else { $size }) $t (Get-ArcPct $slots.short.usedPct) $(if ($lv) { $lv } else { $C.Text }) "$key|short")) | Out-Null
+    $d = if ($both) { $inner } else { $size }
+    $g.Children.Add((New-Arc $d $t (Get-ArcPct $slots.short.usedPct) $(if ($lv) { $lv } else { $C.Text }) "$key|short")) | Out-Null
+    $tick = Get-TimeMark $slots.short
+    if ($null -ne $tick) { $g.Children.Add((New-RingTick $size $d $t $tick)) | Out-Null }
   }
   $accent = if ($Accents[$u.id]) { $Accents[$u.id] } else { $C.Muted }
   $mark = if (-not $slots.short -and -not $slots.long -and $u.error -and -not @($u.extras).Count) { New-Text '!' $C.Warn 11 'SemiBold' } else { New-Logo $u.id $accent 13 }
@@ -860,12 +960,14 @@ function Add-Glow($el, [string]$color, [double]$blur = 12) {
 }
 
 # A rounded track whose fill grows in from the left on first show, in a gradient of its color. Stretches unless given a Width.
-function New-Fill([double]$used, [string]$color, [int]$index, [double]$height = 4) {
+function New-Fill([double]$used, [string]$color, [int]$index, [double]$height = 4, [switch]$Plain) {
+  # -Plain: a meter that is not a limit's use (how much of its time is gone). It only shows its share: neither the
+  # glow from 80% nor the full bar of a used-up limit.
   $track = New-Object System.Windows.Controls.Grid
   $track.Height = $height
   $track.ClipToBounds = $false
   foreach ($w in 0, 1) { $track.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition)) }
-  $pct = [math]::Max(0, [math]::Min(100, (Get-ArcPct $used)))
+  $pct = if ($Plain) { [math]::Max([double]0, [math]::Min([double]100, (Get-Shown $used))) } else { [math]::Max(0, [math]::Min(100, (Get-ArcPct $used))) }
   $track.ColumnDefinitions[0].Width = New-Object System.Windows.GridLength $pct, 'Star'
   $track.ColumnDefinitions[1].Width = New-Object System.Windows.GridLength (100 - $pct), 'Star'
   $bg = New-Object System.Windows.Controls.Border
@@ -886,7 +988,7 @@ function New-Fill([double]$used, [string]$color, [int]$index, [double]$height = 
   # The fill spans its column; MinWidth keeps a sliver visible for tiny values.
   $fill.HorizontalAlignment = 'Stretch'
   $track.Children.Add($fill) | Out-Null
-  if ($used -ge 80) { Add-Glow $fill $color 9 }
+  if ($used -ge 80 -and -not $Plain) { Add-Glow $fill $color 9 }
   if ($script:barIntro) {
     $g = New-Anim 0 1 750 (New-Ease 'Quartic' 'EaseOut')
     $g.BeginTime = [TimeSpan]::FromMilliseconds(120 + 70 * $index)
@@ -929,6 +1031,17 @@ function Add-Lift($card) {
   })
 }
 
+# A line across a meter $width wide at fraction $p of its length, a little past its edges: where a window's time is.
+# Centred on its share and kept inside the meter. Meant for a Canvas: Canvas.Left and Canvas.Top say where it goes.
+function New-Tick([double]$p, [double]$width, [double]$height) {
+  $t = New-Object System.Windows.Shapes.Rectangle
+  $t.Width = 1.5; $t.Height = $height + 4
+  $t.Fill = Brush $C.Text
+  [System.Windows.Controls.Canvas]::SetLeft($t, [math]::Min($width - 1.5, [math]::Max([double]0, $width * $p - 0.75)))
+  [System.Windows.Controls.Canvas]::SetTop($t, -2)
+  return $t
+}
+
 # One limit as a slim meter: "5h ▬▬▬▬▬▭▭ 72%". The fill grows in from the left and glows when it runs hot.
 function New-Meter($w, [string]$accent, [int]$index, [double]$len = 46) {
   $used = [double]$w.usedPct
@@ -951,8 +1064,19 @@ function New-Meter($w, [string]$accent, [int]$index, [double]$len = 46) {
     $row.Children.Add($back) | Out-Null
     return $row
   }
-  $track = New-Fill $used $color $index 5
+  $h = 5
+  $track = New-Fill $used $color $index $h
   $track.Width = $len
+  # Where the window's time is: a hairline across the meter. It goes on a canvas the size of the meter: inside the
+  # meter a taller child would make it grow to fit (and be clipped, glow included).
+  $tick = Get-TimeMark $w
+  if ($null -ne $tick) {
+    $canvas = New-Object System.Windows.Controls.Canvas
+    $canvas.Width = $len; $canvas.Height = $h
+    $canvas.Children.Add($track) | Out-Null
+    $canvas.Children.Add((New-Tick $tick $len $h)) | Out-Null
+    $track = $canvas
+  }
   $track.VerticalAlignment = 'Center'
   $track.Margin = '3,0,5,0'
   $row.Children.Add($track) | Out-Null

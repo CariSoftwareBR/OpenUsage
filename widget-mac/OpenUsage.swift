@@ -20,6 +20,8 @@ struct UsageWindow: Codable {
   var label: String
   var usedPct: Double
   var resetsAt: Double?
+  /** When it opened, if known: with `resetsAt`, how much of its time is gone. */
+  var startedAt: Double?
 }
 
 struct UsageExtra: Codable {
@@ -806,11 +808,15 @@ struct Meter: View {
   var width: CGFloat? = nil
   var height: CGFloat = 4
   var delay: Double = 0
+  /** A hairline across the track (0..1): where a window's time is. */
+  var mark: CGFloat? = nil
+  /** A limit's meter stays full from 100% and glows from 80%; one that only shows a share (the time gone) does neither. */
+  var limit = true
   @StateObject private var appeared = LocalState(false)
 
   var body: some View {
     // A used-up limit stays full (in red), whether numbers show used or left.
-    let value = used >= 100 ? 100 : max(0, min(100, display == "used" ? used : 100 - used))
+    let value = limit && used >= 100 ? 100 : max(0, min(100, display == "used" ? used : 100 - used))
     let p = appeared.value ? CGFloat(value / 100) : 0
     GeometryReader { g in
       ZStack(alignment: .leading) {
@@ -819,9 +825,17 @@ struct Meter: View {
           Capsule()
             .fill(LinearGradient(colors: [color.opacity(0.55), color], startPoint: .leading, endPoint: .trailing))
             .frame(width: max(height, g.size.width * p))
-            .modifier(Glow(on: used >= 80, color: color, radius: 4))
+            .modifier(Glow(on: limit && used >= 80, color: color, radius: 4))
+        }
+        // A hairline over the track and its fill, a little past their edges: centred on its share, kept inside them.
+        // An overlay, so that the track keeps its height and stays where the Meter puts it.
+        if let mark = mark {
+          Color.clear.frame(width: 1.5, height: height)
+            .overlay(Rectangle().fill(C.text).frame(width: 1.5, height: height + 4))
+            .offset(x: min(max(g.size.width * mark, 0.75), max(0.75, g.size.width - 0.75)) - 0.75)
         }
       }
+      .frame(width: g.size.width, height: height)
     }
     .frame(width: width, height: height)
     .animation(.easeOut(duration: 0.55), value: p)
@@ -842,6 +856,48 @@ func isOut(_ w: UsageWindow) -> Bool {
   w.usedPct >= 100 && (w.resetsAt ?? 0) > Date().timeIntervalSince1970 * 1000
 }
 
+// ---- time: how much of each window is gone, and where its limit is heading ----------------------------------
+
+/** How much of a window's time has gone, 0..100, from when it opened to when it resets; nil when either end is unknown. */
+func timeGone(_ w: UsageWindow) -> Double? {
+  guard let start = w.startedAt, let end = w.resetsAt, end > start else { return nil }
+  return max(0, min(100, (Date().timeIntervalSince1970 * 1000 - start) / (end - start) * 100))
+}
+
+/** Where a window's time is on its meter: the share gone, or the share left, like the numbers. */
+func timeMark(_ w: UsageWindow, _ display: String) -> Double? {
+  guard let gone = timeGone(w) else { return nil }
+  return (display == "used" ? gone : 100 - gone) / 100
+}
+
+/**
+ * At a limit's pace so far: the percent used by the time it resets, and when it runs out if that is over 100.
+ * Nil before the window is 2% old (too soon to say), once it has reset, been used up or left untouched.
+ */
+func pace(_ w: UsageWindow) -> (byReset: Double, runsOut: Double?)? {
+  guard let gone = timeGone(w), gone >= 2, w.usedPct > 0, w.usedPct < 100, let start = w.startedAt, let end = w.resetsAt,
+        Date().timeIntervalSince1970 * 1000 < end else { return nil }
+  let byReset = w.usedPct / gone * 100
+  return (byReset, byReset > 100 ? start + (end - start) * (100 / byReset) : nil)
+}
+
+/** "time 41% gone  ·  on pace for 90%", in red when the limit won't last to its reset at this pace. */
+func timeText(_ w: UsageWindow, _ display: String) -> (text: String, color: Color)? {
+  guard let gone = timeGone(w) else { return nil }
+  let left = display != "used"
+  var parts = ["time \(Int((left ? 100 - gone : gone).rounded()))% \(left ? "left" : "gone")"]
+  var color = C.muted
+  if let p = pace(w) {
+    if let at = p.runsOut {
+      parts.append("runs out \(formatResetShort(at))")
+      color = C.error
+    } else {
+      parts.append("on pace for \(Int((left ? 100 - p.byReset : p.byReset).rounded()))%" + (left ? " left" : ""))
+    }
+  }
+  return (parts.joined(separator: "  \u{00B7}  "), color)
+}
+
 /** 5h ▬▬▬▬▭▭ 72% */
 struct MeterLine: View {
   let w: UsageWindow
@@ -860,7 +916,7 @@ struct MeterLine: View {
           .frame(minWidth: length + 32, alignment: .leading)
           .padding(.leading, 3)
       } else {
-        Meter(used: w.usedPct, display: display, color: lv ?? accent, width: length, height: 5, delay: 0.12 + 0.07 * Double(index))
+        Meter(used: w.usedPct, display: display, color: lv ?? accent, width: length, height: 5, delay: 0.12 + 0.07 * Double(index), mark: timeMark(w, display).map { CGFloat($0) })
           .padding(.leading, 3)
           .padding(.trailing, 5)
         Text("\(Int(shown(w, display).rounded()))%").font(.system(size: 11, weight: .semibold)).foregroundColor(lv ?? C.text)
@@ -961,6 +1017,14 @@ struct Card: View {
         }
         .padding(.top, i == 0 ? 9 : 8)
         Meter(used: w.usedPct, display: display, color: lv ?? C.muted, delay: 0.12 + 0.07 * Double(index)).padding(.top, 5)
+        // Under the limit's bar: how much of its time is gone, and where the limit is heading.
+        if let gone = timeGone(w), let t = timeText(w, display) {
+          HStack(spacing: 8) {
+            Meter(used: gone, display: display, color: C.muted, height: 3, delay: 0.12 + 0.07 * Double(index), limit: false)
+            Text(t.text).font(.system(size: 11)).foregroundColor(t.color).lineLimit(1)
+          }
+          .padding(.top, 5)
+        }
       }
       ForEach(Array(u.extras.enumerated()), id: \.offset) { i, x in
         HStack {
@@ -1026,6 +1090,7 @@ func tipText(_ u: ProviderUsage, _ display: String) -> String {
     lines.append(
       "\(w.label)   \(Int(shown(w, display).rounded()))% \(display == "used" ? "used" : "left")"
         + (reset.isEmpty ? "" : "   \u{21BB} \(reset)"))
+    if let t = timeText(w, display) { lines.append("   " + t.text) }
   }
   for x in u.extras { lines.append("\(x.label)   \(x.value)") }
   if let e = u.error { lines.append(e) }
@@ -1051,9 +1116,15 @@ struct Ring: View {
     ZStack {
       Circle().stroke(C.track, lineWidth: t).frame(width: size - t, height: size - t)
       if both { Circle().stroke(C.track, lineWidth: t).frame(width: inner - t, height: inner - t) }
-      if let long = s.long { arc(long, diameter: size - t, width: t, color: level(long.usedPct) ?? C.muted) }
+      if let long = s.long {
+        arc(long, diameter: size - t, width: t, color: level(long.usedPct) ?? C.muted)
+        // Where the window's time is: a tick across its arc.
+        if let p = timeMark(long, display) { tick(diameter: size - t, p: p, width: t) }
+      }
       if let short = s.short {
-        arc(short, diameter: (both ? inner : size) - t, width: t, color: level(short.usedPct) ?? C.text)
+        let d = (both ? inner : size) - t
+        arc(short, diameter: d, width: t, color: level(short.usedPct) ?? C.text)
+        if let p = timeMark(short, display) { tick(diameter: d, p: p, width: t) }
       }
       if s.short == nil && s.long == nil {
         Text("!").font(.system(size: 13, weight: .semibold)).foregroundColor(C.warn)
@@ -1078,6 +1149,13 @@ struct Ring: View {
       // Under 1% a round-capped arc is just a dot, which reads as noise.
       .opacity(p < 0.01 ? 0 : 1)
       .animation(.easeOut(duration: 0.55), value: p)
+  }
+
+  /// A short line across a ring at fraction `p` of its turn, from the top like the arcs: where a window's time is.
+  func tick(diameter: CGFloat, p: Double, width: CGFloat) -> some View {
+    Capsule().fill(C.text).frame(width: 1.5, height: width + 3)
+      .offset(y: -diameter / 2)
+      .rotationEffect(.degrees(360 * p))
   }
 }
 

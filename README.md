@@ -67,7 +67,7 @@ Install this plugin: https://github.com/CariSoftwareBR/OpenUsage
 <td width="33%" valign="top">
 
 ### ⏱️ Never hit a wall
-5-hour, weekly and monthly windows for every tool, each with the time it resets.
+5-hour, weekly and monthly windows for every tool, each with the time it resets, how much of the window's time is gone, and whether your usage will last to the reset.
 
 </td>
 <td width="33%" valign="top">

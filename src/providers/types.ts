@@ -21,6 +21,8 @@ export interface UsageWindow {
   readonly usedPct: number
   /** Epoch millis when the window resets, if known. */
   readonly resetsAt?: number
+  /** Epoch millis when it opened, if known: with `resetsAt`, how much of its time has gone. */
+  readonly startedAt?: number
 }
 
 /** A non-percentage line, e.g. Codex "Credits Balance  $0.00". */
@@ -133,6 +135,34 @@ export function toMillis(v: unknown): number | undefined {
   if (Number.isFinite(n)) return toMillis(n)
   const t = Date.parse(String(v))
   return Number.isNaN(t) ? undefined : t
+}
+
+const HOUR = 3_600_000
+
+/** The same day and time a month earlier; on the 31st, the last day of a shorter month. */
+function monthBefore(ms: number): number {
+  const d = new Date(ms)
+  const day = d.getUTCDate()
+  d.setUTCDate(1)
+  d.setUTCMonth(d.getUTCMonth() - 1)
+  d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate()))
+  return d.getTime()
+}
+
+/**
+ * When a window opened, from its label and when it resets: so many hours ("5-Hour") or days ("7-Day Limit", "Daily"),
+ * a week, or the month before its reset day ("Monthly", "Billing Cycle"). Nothing for a limit with no length of its
+ * own: a balance, a count of calls, a pool named after a model.
+ */
+export function windowStart(label: string, resetsAt?: number): number | undefined {
+  if (resetsAt == null) return undefined
+  const hours = /^(\d+)-Hour/.exec(label)
+  if (hours) return resetsAt - Number(hours[1]) * HOUR
+  const days = /^(\d+)-Day|^Daily\b/.exec(label)
+  if (days) return resetsAt - Number(days[1] || 1) * 24 * HOUR
+  if (/Week/.test(label)) return resetsAt - 7 * 24 * HOUR
+  if (/Month|Billing/.test(label)) return monthBefore(resetsAt)
+  return undefined
 }
 
 export function failed(p: Pick<Provider, "id" | "name">, e: unknown): ProviderUsage {
