@@ -717,7 +717,8 @@ struct Glow: ViewModifier {
       .onAppear {
         born.value = Date()
         resting.value = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + glowSeconds) { resting.value = true }
+        let state = resting
+        DispatchQueue.main.asyncAfter(deadline: .now() + glowSeconds) { state.value = true }
       }
     } else {
       content

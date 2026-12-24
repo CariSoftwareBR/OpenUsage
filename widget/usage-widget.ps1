@@ -1259,7 +1259,13 @@ function Complete-Refresh {
   $p = $script:proc
   if (-not $p) { return }
   if (-not $p.HasExited) {
-    if (((Get-Date) - $script:procStarted).TotalSeconds -gt 60) { try { $p.Kill() } catch {} ; $script:lastError = 'timed out' ; $script:proc = $null ; Render }
+    if (((Get-Date) - $script:procStarted).TotalSeconds -gt 60) {
+      try { $p.Kill() } catch {}
+      $script:lastError = 'timed out'
+      $script:proc = $null
+      Render
+      if ($script:refreshPending) { $script:refreshPending = $false; Start-Refresh }
+    }
     return
   }
   $script:proc = $null
