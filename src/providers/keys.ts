@@ -38,6 +38,18 @@ const readJson = (path: string) =>
     () => undefined,
   )
 
+/** Drops the comments and trailing commas OpenCode accepts in its config, leaving strings alone. */
+const stripJsonc = (raw: string) =>
+  raw
+    .replace(/("(?:\\.|[^"\\])*")|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, (_, str) => str ?? "")
+    .replace(/("(?:\\.|[^"\\])*")|,(?=\s*[}\]])/g, (_, str) => str ?? "")
+
+const readJsonc = (path: string) =>
+  readFile(path, "utf8").then(
+    (raw) => JSON.parse(stripJsonc(raw)),
+    () => undefined,
+  )
+
 /** A literal key; references like "$OPENROUTER_API_KEY" or "{env:X}" are resolved by the env step instead. */
 const literal = (v: unknown) => (typeof v === "string" && v.trim() && !/^\$|^\{env:/.test(v.trim()) ? v.trim() : undefined)
 
@@ -77,7 +89,7 @@ async function fromOpenCodeLike(dir: string, ids: readonly string[]): Promise<st
 
 async function fromOpenCodeConfig(ids: readonly string[]): Promise<string | undefined> {
   for (const name of ["opencode.json", "opencode.jsonc"]) {
-    const cfg = await readJson(join(configHome(), "opencode", name))
+    const cfg = await readJsonc(join(configHome(), "opencode", name)).catch(() => undefined)
     for (const id of ids) {
       const key = literal(cfg?.provider?.[id]?.options?.apiKey)
       if (key) return key

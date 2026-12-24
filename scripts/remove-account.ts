@@ -7,7 +7,7 @@ import { readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs
 import { homedir } from "node:os"
 import { basename, dirname, extname, join, resolve } from "node:path"
 import { PROVIDERS } from "../src/providers/index.ts"
-import { accountDir, isKind, isWin, type Kind, KINDS, mainDir, pathDirs, which } from "./account-kinds.ts"
+import { accountDir, isKind, isWin, type Kind, KINDS, mainDir, pathDirs, shimTextTarget, which } from "./account-kinds.ts"
 
 const same = (a: string, b: string) => (isWin ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b))
 
@@ -15,12 +15,7 @@ const same = (a: string, b: string) => (isWin ? resolve(a).toLowerCase() === res
 function shimTarget(kind: Kind, file: string): string | undefined {
   try {
     if (statSync(file).size > 1024) return undefined
-    const text = readFileSync(file, "utf8")
-    const v = KINDS[kind].envVar
-    const m = isWin
-      ? new RegExp(`^set "${v}=(.+)"\\r?$`, "m").exec(text)
-      : new RegExp(`^${v}='((?:[^']|'\\\\'')*)' exec `, "m").exec(text)
-    return m ? (isWin ? m[1] : m[1]!.replace(/'\\''/g, "'")) : undefined
+    return shimTextTarget(kind, readFileSync(file, "utf8"))
   } catch {
     return undefined
   }

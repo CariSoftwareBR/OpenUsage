@@ -80,7 +80,9 @@ export async function getJson(url: string, init: RequestInit, what: string): Pro
 
 /** First row of a read-only query against a local SQLite file. */
 export async function sqliteGet(path: string, sql: string, ...params: unknown[]): Promise<any> {
-  const { DatabaseSync } = await import("node:sqlite")
+  const { DatabaseSync } = await import("node:sqlite").catch(() => {
+    throw new ProviderError("needs Node.js 22.13 or newer")
+  })
   const db = new DatabaseSync(path, { readOnly: true })
   try {
     return db.prepare(sql).get(...(params as never[]))

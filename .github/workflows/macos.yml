@@ -2,7 +2,7 @@ name: macOS build
 
 on:
   push:
-    paths: ["widget-mac/**", "src/**", "scripts/**", ".github/workflows/macos.yml"]
+    paths: ["widget-mac/**", "src/**", "scripts/**", "tests/**", ".github/workflows/macos.yml"]
   pull_request:
   workflow_dispatch:
 
@@ -14,7 +14,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci && npm run typecheck
+      - run: npm ci && npm run typecheck && npm test
       - run: widget-mac/build.sh "$RUNNER_TEMP/OpenUsage.app"
       - run: test -x "$RUNNER_TEMP/OpenUsage.app/Contents/MacOS/OpenUsage"
       # Every provider should come back as JSON, even if only with a "not signed in" error.

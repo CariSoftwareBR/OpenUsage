@@ -34,10 +34,12 @@ export const PROVIDERS: Readonly<Record<ProviderId, Provider>> = {
 export async function fetchUsage(id: ProviderId, signal?: AbortSignal, profile?: string): Promise<ProviderUsage> {
   const p = PROVIDERS[id]
   if (!p) return failed({ id, name: id }, new ProviderError(`unknown provider: ${id}`))
-  const [usage, account] = await Promise.all([
+  const [usage, local] = await Promise.all([
     p.fetch(signal, profile).catch((e) => failed(p, e)),
     p.account?.(profile).catch(() => undefined),
   ])
+  // The account the service answered for beats the one local files name: they can hold several logins.
+  const account = usage.account ?? local
   const key = profile ? `${id}:${basename(profile)}` : id
   // Without a known account, the folder name is what tells two cards apart.
   const name = profile && !account ? `${usage.name} (${basename(profile)})` : usage.name

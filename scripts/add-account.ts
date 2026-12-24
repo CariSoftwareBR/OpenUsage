@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { PROVIDERS } from "../src/providers/index.ts"
-import { accountDir, isWin, type Kind, KINDS, pathDirs, shimDir, which } from "./account-kinds.ts"
+import { accountDir, isWin, type Kind, KINDS, pathDirs, shimDir, shimText, which } from "./account-kinds.ts"
 
 /** Why a command name can't be used, or undefined when it can. */
 export function problem(kind: Kind, name: string): string | undefined {
@@ -27,16 +27,9 @@ export function suggestion(kind: Kind): string {
 }
 
 function writeShim(kind: Kind, file: string, dir: string) {
-  const k = KINDS[kind]
   mkdirSync(dirname(file), { recursive: true })
-  if (isWin) {
-    // "call" matters when the real command is itself a .cmd (npm's codex.cmd): without it, its endlocal drops the variable.
-    writeFileSync(file, `@echo off\r\nsetlocal\r\nset "${k.envVar}=${dir}"\r\ncall ${k.command} %*\r\n`)
-  } else {
-    const q = `'${dir.replace(/'/g, `'\\''`)}'`
-    writeFileSync(file, `#!/bin/sh\n${k.envVar}=${q} exec ${k.command} "$@"\n`)
-    chmodSync(file, 0o755)
-  }
+  writeFileSync(file, shimText(kind, dir))
+  if (!isWin) chmodSync(file, 0o755)
 }
 
 function run(file: string, args: readonly string[]): Promise<number> {

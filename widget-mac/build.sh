@@ -14,8 +14,7 @@ fi
 NODE="$(command -v node || true)"
 [ -z "$NODE" ] && echo "warning: node not found on PATH; the widget will try a login shell" >&2
 
-# Quit a running copy so its bundle can be replaced.
-pkill -x OpenUsage 2>/dev/null && sleep 1 || true
+VERSION="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$ROOT/package.json" | head -n1)"
 
 BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
@@ -36,7 +35,7 @@ for s in 16 32 128 256; do
 done
 iconutil -c icns "$ICONSET" -o "$CONTENTS/Resources/OpenUsage.icns"
 
-cat > "$CONTENTS/Info.plist" <<'PLIST'
+cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -47,8 +46,8 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>OpenUsage</string>
   <key>CFBundleIconFile</key><string>OpenUsage</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.2</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION:-0}</string>
+  <key>CFBundleVersion</key><string>${VERSION:-0}</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
@@ -58,6 +57,9 @@ PLIST
 
 # Ad-hoc signature: built locally, so Gatekeeper has nothing to quarantine.
 codesign --force --sign - "$BUILD/OpenUsage.app" >/dev/null 2>&1 || true
+
+# Quit a running copy so its bundle can be replaced. Only now: a failed build must leave the widget running.
+pkill -x OpenUsage 2>/dev/null && sleep 1 || true
 
 mkdir -p "$(dirname "$APP")"
 rm -rf "$APP"

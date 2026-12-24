@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Floating Claude / Codex / Cursor / OpenCode Go usage widget for Linux.
 # GTK 3 through PyGObject, which most desktops (GNOME, Cinnamon, MATE, Xfce...) already ship: nothing to build.
-# Data comes from ../scripts/usage-json.ts, run with Node (>= 22.6).
+# Data comes from ../scripts/usage-json.ts, run with Node (>= 22.13).
 # Usage: python3 widget-linux/openusage.py [--install | --uninstall]
 
 import glob
@@ -540,9 +540,22 @@ def fade_in(widget, index, step=70, target=1.0):
     animate(widget, 420, lambda k: widget.set_opacity(target * ease_out(k)), delay=step * index)
 
 
-def pulse(t, period=2.2):
-    """0..1..0 breathing, for the glow of a limit at 80% or more."""
-    return 0.5 - 0.5 * math.cos(2 * math.pi * t / period)
+GLOW_PERIOD = 2.2
+# Ends halfway up a breath, on the steady glow it then holds.
+GLOW_SECONDS = GLOW_PERIOD * 2.75
+
+
+def pulse(t):
+    """0..1..0 breathing, for the glow of a limit at 80% or more; steady after a few breaths."""
+    return 0.5 - 0.5 * math.cos(2 * math.pi * min(t, GLOW_SECONDS) / GLOW_PERIOD)
+
+
+def breathe(widget, born):
+    """Redraws `widget` while its glow breathes. A pulse that never ends would redraw the window every frame for good."""
+    def tick(w, _clock):
+        w.queue_draw()
+        return time.monotonic() - born < GLOW_SECONDS
+    widget.add_tick_callback(tick)
 
 
 # ---- model -----------------------------------------------------------------------------
@@ -733,6 +746,22 @@ class Model:
         if on:
             self.refresh()
 
+    def key_saved(self, pid):
+        """A key added in Settings turns its provider on; it counts as found, so switching it off later sticks."""
+        if self.seen is not None and pid not in self.seen:
+            self.seen.append(pid)
+            save_setting("seenProviders", self.seen)
+        self.set_provider(pid, True)
+
+    def remove_key(self, pid):
+        """Forgets the key pasted here; with no other key on the machine there is nothing left to show."""
+        def done(error):
+            if not error and not (self.keys.get(pid) or {}).get("source") and self.providers_on() != [pid]:
+                self.set_provider(pid, False)
+            else:
+                self.refresh()
+        self.run_keys(["remove", pid], done=done)
+
     def providers_on(self):
         return [p for p in PROVIDER_NAMES if p not in self.hidden]
 
@@ -851,7 +880,7 @@ class Meter(Gtk.DrawingArea):
             self.value = self.start
             animate(self, 750, self.step, delay=delay)
         if self.hot:
-            self.add_tick_callback(lambda w, clock: (w.queue_draw(), True)[1])
+            breathe(self, self.t0)
 
     def step(self, k):
         self.value = self.start + (self.target - self.start) * ease_out(k, 4)
@@ -919,7 +948,7 @@ class Ring(Gtk.DrawingArea):
         self.born = time.monotonic()
         self.connect("draw", self.draw)
         if self.hot:
-            self.add_tick_callback(lambda w, clock: (w.queue_draw(), True)[1])
+            breathe(self, self.born)
         if self.start != self.target:
             self.t0 = time.monotonic()
             GLib.timeout_add(16, self.tick)
@@ -1900,7 +1929,7 @@ class App(Gtk.Application):
             row.pack_start(text, True, True, 0)
             row.pack_end(dialog_button("Change" if k and k.get("source") else "Add key", lambda pid=pid: self.ask_key(pid), enabled=bool(k)), False, False, 0)
             if k and k.get("saved"):
-                row.pack_end(dialog_button("Remove", lambda pid=pid: m.run_keys(["remove", pid], done=lambda _e: m.refresh())), False, False, 0)
+                row.pack_end(dialog_button("Remove", lambda pid=pid: m.remove_key(pid)), False, False, 0)
             root.pack_start(margins(row, bottom=10), False, False, 0)
         root.pack_start(margins(divider(), top=4, bottom=14), False, False, 0)
         root.pack_start(caption("ABOUT"), False, False, 0)
@@ -2182,7 +2211,7 @@ class App(Gtk.Application):
                 entry.grab_focus()
             else:
                 dialog.destroy()
-                m.refresh()
+                m.key_saved(pid)
 
         def respond(_d, response):
             if response != Gtk.ResponseType.OK:

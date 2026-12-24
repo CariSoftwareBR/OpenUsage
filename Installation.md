@@ -29,15 +29,15 @@ The easy way is one command, or letting your AI agent do it (see the [README](RE
 
 ### Windows
 
-**Requirements:** Windows 10/11, PowerShell, Node.js >= 22.6 on `PATH`. Git is optional.
+**Requirements:** Windows 10/11, PowerShell, Node.js >= 22.13 on `PATH`. Git is optional.
 
-#### Step 1: make sure Node.js >= 22.6 is available
+#### Step 1: make sure Node.js >= 22.13 is available
 
 ```powershell
 node -v
 ```
 
-If the command fails or the version is lower than `v22.6.0`, install Node LTS and reload `PATH` **in the same session** (otherwise the widget cannot find `node`):
+If the command fails or the version is lower than `v22.13.0`, install Node LTS and reload `PATH` **in the same session** (otherwise the widget cannot find `node`):
 
 ```powershell
 winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
@@ -106,7 +106,7 @@ A provider with an `"error"` field is **not an installation failure**: it means 
 
 ```powershell
 $dir = Join-Path $env:LOCALAPPDATA 'OpenUsage'
-if (-not (Get-Command node -ErrorAction SilentlyContinue) -or [version]((node -v).TrimStart('v')) -lt [version]'22.6.0') {
+if (-not (Get-Command node -ErrorAction SilentlyContinue) -or [version]((node -v).TrimStart('v')) -lt [version]'22.13.0') {
   winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
   $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
 }
@@ -126,7 +126,7 @@ Start-Process wscript.exe -ArgumentList "`"$dir\widget\usage-widget.vbs`""
 
 ### macOS
 
-**Requirements:** macOS 12+, Node.js >= 22.6, Xcode Command Line Tools (they provide `git` and `swiftc`; the app is compiled on the Mac, so there is no unsigned download for Gatekeeper to block).
+**Requirements:** macOS 12+, Node.js >= 22.13, Xcode Command Line Tools (they provide `git` and `swiftc`; the app is compiled on the Mac, so there is no unsigned download for Gatekeeper to block).
 
 #### Step 1: make sure the tools are there
 
@@ -135,7 +135,7 @@ xcode-select -p >/dev/null 2>&1 || xcode-select --install   # opens Apple's inst
 node -v
 ```
 
-If `node` is missing or older than `v22.6.0`, install it with Homebrew (`brew install node`) or from [nodejs.org](https://nodejs.org).
+If `node` is missing or older than `v22.13.0`, install it with Homebrew (`brew install node`) or from [nodejs.org](https://nodejs.org).
 
 #### Step 2: download (or update), build and open
 
@@ -163,7 +163,7 @@ As on Windows, a provider with an `"error"` field only means the user does not u
 
 ### Linux
 
-**Requirements:** a desktop session (X11, or Wayland with XWayland), Python 3 with the GTK 3 bindings, Node.js >= 22.6 and Git.
+**Requirements:** a desktop session (X11, or Wayland with XWayland), Python 3 with the GTK 3 bindings, Node.js >= 22.13 and Git.
 
 #### Step 1: make sure the tools are there
 
@@ -171,7 +171,7 @@ As on Windows, a provider with an `"error"` field only means the user does not u
 python3 -c 'import gi; gi.require_version("Gtk", "3.0")' && node -v && git --version
 ```
 
-If the GTK bindings are missing, install them: `sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0` (Debian, Ubuntu, Mint, Zorin), `sudo dnf install python3-gobject gtk3` (Fedora) or `sudo pacman -S python-gobject gtk3` (Arch). Most GNOME, Cinnamon, MATE and Xfce desktops already have them. If `node` is missing or older than `v22.6.0`, install it from your package manager, [nodejs.org](https://nodejs.org) or nvm.
+If the GTK bindings are missing, install them: `sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0` (Debian, Ubuntu, Mint, Zorin), `sudo dnf install python3-gobject gtk3` (Fedora) or `sudo pacman -S python-gobject gtk3` (Arch). Most GNOME, Cinnamon, MATE and Xfce desktops already have them. If `node` is missing or older than `v22.13.0`, install it from your package manager, [nodejs.org](https://nodejs.org) or nvm.
 
 #### Step 2: download (or update), install and open
 

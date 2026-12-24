@@ -5,7 +5,7 @@
 #
 # Installs everything the widget needs without asking (Git and the Python GTK 3
 # bindings on Linux, the Xcode Command Line Tools on macOS, and Node.js LTS when
-# node is missing or older than 22.6), downloads OpenUsage, adds it to the app
+# node is missing or older than 22.13), downloads OpenUsage, adds it to the app
 # menu / ~/Applications and opens it. Idempotent: running it again updates an
 # existing install. Mirrors the Install section of Installation.md. Everything
 # lives in functions called on the last line, so a download cut short never runs
@@ -53,7 +53,7 @@ sha256_of() {
 }
 
 node_ok() {
-    have node && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)' \
+    have node && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=13)?0:1)' \
         >/dev/null 2>&1 </dev/null
 }
 
@@ -99,9 +99,9 @@ install_node() {
         x86_64 | amd64) arch=x64 ;;
         aarch64 | arm64) arch=arm64 ;;
         armv7l) arch=armv7l ;;
-        *) fail "No Node.js build for $(uname -m). Install Node.js >= 22.6 yourself and run this installer again." ;;
+        *) fail "No Node.js build for $(uname -m). Install Node.js >= 22.13 yourself and run this installer again." ;;
     esac
-    say "Node.js >= 22.6 not found: installing Node.js LTS into $node_dir..."
+    say "Node.js >= 22.13 not found: installing Node.js LTS into $node_dir..."
     line=$(download "$NODE_DIST/SHASUMS256.txt" | grep " node-v[0-9.]*-$os-$arch\.tar\.gz\$" | head -n1)
     [ -n "$line" ] || fail "Could not read the Node.js release list from nodejs.org."
     file=${line##* }

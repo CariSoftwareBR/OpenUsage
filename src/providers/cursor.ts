@@ -92,6 +92,13 @@ function windowsAesKey(): Promise<Buffer> {
   return windowsKey
 }
 
+/**
+ * The Windows widget unlocks the key itself (it already runs .NET) and hands it over, which saves starting a
+ * PowerShell on every refresh. Taken out of the environment right away so no child process inherits it.
+ */
+const handedKey = Buffer.from(process.env.OPENUSAGE_CURSOR_KEY ?? "", "base64")
+delete process.env.OPENUSAGE_CURSOR_KEY
+
 async function loadWindowsAesKey(): Promise<Buffer> {
   const local = JSON.parse(await readFile(join(userDataDir(), "Cursor", "Local State"), "utf8"))
   const raw = Buffer.from(String(local?.os_crypt?.encrypted_key ?? ""), "base64")
@@ -132,6 +139,13 @@ async function unlockToken(stored: string): Promise<string | undefined> {
   if (process.platform !== "win32") return undefined
   try {
     const blob = Buffer.from(stored.slice(SAFE_PREFIX.length), "base64")
+    if (handedKey.length === 32) {
+      try {
+        return decryptGcm(blob, handedKey)
+      } catch {
+        // Not the key this token was sealed with: read it again below.
+      }
+    }
     return decryptGcm(blob, await windowsAesKey())
   } catch {
     return undefined
