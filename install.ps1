@@ -3,7 +3,7 @@
 #   irm https://raw.githubusercontent.com/CariSoftwareBR/OpenUsage/main/install.ps1 | iex
 #
 # Installs everything the widget needs without asking (Node.js LTS when node is
-# missing or older than 22.6, and Git so Settings -> Update now works, both with
+# missing or older than 22.13, and Git so Settings -> Update now works, both with
 # winget), downloads OpenUsage into %LOCALAPPDATA%\OpenUsage, puts the OpenUsage
 # icon on the desktop and opens the widget. Idempotent: running it again updates
 # an existing install. Mirrors the Windows steps of Installation.md. Never calls
@@ -13,7 +13,7 @@ function Test-OpenUsageNode {
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) { return $false }
     try {
         $v = (& node -v 2>$null)
-        return ([version]("$v".Trim().TrimStart('v')) -ge [version]'22.6.0')
+        return ([version]("$v".Trim().TrimStart('v')) -ge [version]'22.13.0')
     } catch { return $false }
 }
 
@@ -50,15 +50,15 @@ function Install-OpenUsage {
     Write-Host '  OpenUsage installer'
     Write-Host ''
 
-    # 1. Node.js >= 22.6 (the widget runs its scripts with it).
+    # 1. Node.js >= 22.13 (the widget runs its scripts with it).
     if (-not (Test-OpenUsageNode)) {
         if (-not $hasWinget) {
-            Write-Host '  [X] Node.js >= 22.6 not found and winget is not available to install it.' -ForegroundColor Red
+            Write-Host '  [X] Node.js >= 22.13 not found and winget is not available to install it.' -ForegroundColor Red
             Write-Host '      Install Node.js LTS from https://nodejs.org and run this installer again.'
             Write-Host ''
             return
         }
-        Write-Host '  Node.js >= 22.6 not found: installing Node.js LTS with winget...'
+        Write-Host '  Node.js >= 22.13 not found: installing Node.js LTS with winget...'
         winget install -e --id OpenJS.NodeJS.LTS --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
         Update-OpenUsageSessionPath
         if (-not (Test-OpenUsageNode)) {

@@ -2,7 +2,7 @@
 // folders and commands live, and a `which`.
 import { accessSync, constants, statSync } from "node:fs"
 import { homedir } from "node:os"
-import { delimiter, dirname, join } from "node:path"
+import { delimiter, dirname, join, sep } from "node:path"
 
 export const KINDS = {
   claude: {
@@ -68,6 +68,27 @@ export function which(name: string): string | undefined {
       if (isWin ? ext !== "" : isExecutable(p)) return p
     }
   }
+}
+
+/** The command file that opens the account in `dir`. */
+export function shimText(kind: Kind, dir: string): string {
+  const k = KINDS[kind]
+  if (isWin) {
+    // cmd reads the file in the console's code page: an accent in the home path would arrive garbled, so it is
+    // left to %USERPROFILE%. "call" matters when the real command is itself a .cmd (npm's codex.cmd): without it,
+    // its endlocal drops the variable.
+    const home = homedir()
+    const path = dir.toLowerCase().startsWith(home.toLowerCase() + sep) ? `%USERPROFILE%${dir.slice(home.length)}` : dir
+    return `@echo off\r\nsetlocal\r\nset "${k.envVar}=${path}"\r\ncall ${k.command} %*\r\n`
+  }
+  return `#!/bin/sh\n${k.envVar}='${dir.replace(/'/g, `'\\''`)}' exec ${k.command} "$@"\n`
+}
+
+/** The folder a command file written by shimText points at, or undefined when it is something else. */
+export function shimTextTarget(kind: Kind, text: string): string | undefined {
+  const v = KINDS[kind].envVar
+  if (isWin) return new RegExp(`^set "${v}=(.+)"\\r?$`, "m").exec(text)?.[1]?.replace(/^%USERPROFILE%/i, () => homedir())
+  return new RegExp(`^${v}='((?:[^']|'\\\\'')*)' exec `, "m").exec(text)?.[1]?.replace(/'\\''/g, "'")
 }
 
 /** "claude2" -> ~/.claude-2, "claude-work" -> ~/.claude-work, "work" -> ~/.claude-work. */

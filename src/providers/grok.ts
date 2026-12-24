@@ -183,10 +183,13 @@ export const grok: Provider = {
     for (const [entryKey, e] of Object.entries(auth)) {
       if (!e?.key) continue
       let token: string | undefined = e.key
+      let refreshed = false
       const exp = expiresAt(e)
       // Refresh a few minutes early; an expired login that can't refresh moves on to the next one.
       if (exp && exp - Date.now() < 5 * 60_000) {
-        token = (await refresh(entryKey, e)) ?? (exp > Date.now() ? e.key : undefined)
+        const fresh = await refresh(entryKey, e)
+        refreshed = !!fresh
+        token = fresh ?? (exp > Date.now() ? e.key : undefined)
         if (!token) continue
       }
       try {
@@ -194,6 +197,8 @@ export const grok: Provider = {
       } catch (err) {
         lastError = err
         if (!(err as any)?.auth) throw err
+        // The refresh token rotates: sending the one just spent again can end the whole login.
+        if (refreshed) continue
         // Rejected before it expired: one refresh and retry.
         const fresh = await refresh(entryKey, e)
         if (fresh) return usage(fresh, signal)

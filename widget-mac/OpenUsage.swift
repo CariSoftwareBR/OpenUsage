@@ -1,6 +1,6 @@
 // Floating Claude / Codex / Cursor / OpenCode Go usage widget for macOS.
 // Plain AppKit + SwiftUI, compiled on the user's Mac by build.sh: nothing to download.
-// Data comes from ../scripts/usage-json.ts, run with Node (>= 22.6).
+// Data comes from ../scripts/usage-json.ts, run with Node (>= 22.13).
 
 import AppKit
 import Combine
@@ -274,6 +274,27 @@ final class Model: ObservableObject {
     if !on { hiddenProviders.append(id) }
     defaults.set(hiddenProviders, forKey: "hiddenProviders")
     if on { refresh() }
+  }
+
+  /** A key added in Settings turns its provider on; it counts as found, so switching it off later sticks. */
+  func keySaved(_ id: String) {
+    if let seen = seenProviders, !seen.contains(id) {
+      seenProviders = seen + [id]
+      defaults.set(seenProviders, forKey: "seenProviders")
+    }
+    setProvider(id, on: true)
+  }
+
+  /** Forgets the key pasted here; with no other key on this Mac there is nothing left to show. */
+  func removeKey(_ id: String) {
+    runKeys(["remove", id]) { error in
+      let othersOn = providerNames.contains { $0.id != id && !self.hiddenProviders.contains($0.id) }
+      if error.isEmpty && self.keys[id]?.source == nil && othersOn {
+        self.setProvider(id, on: false)
+      } else {
+        self.refresh()
+      }
+    }
   }
 
   /**
@@ -667,21 +688,36 @@ struct LogoTitle: View {
 
 // ---- motion ---------------------------------------------------------------------------
 
-/** 0..1..0 breathing over `period` seconds. */
-func breathe(_ date: Date, _ period: Double = 2.2) -> Double {
-  0.5 - 0.5 * cos(2 * Double.pi * date.timeIntervalSinceReferenceDate / period)
+let glowPeriod = 2.2
+/** Ends halfway up a breath, on the steady glow it then holds. */
+let glowSeconds = glowPeriod * 2.75
+
+/** 0..1..0 breathing, steady after a few breaths. */
+func breathe(_ seconds: Double) -> Double {
+  0.5 - 0.5 * cos(2 * Double.pi * max(0, min(seconds, glowSeconds)) / glowPeriod)
 }
 
-/** A limit at 80% or more breathes a soft glow in its warning color. */
+/**
+ * A limit at 80% or more breathes a soft glow in its warning color a few times, then holds it steady.
+ * A pulse that never ends would redraw the window every frame for good.
+ */
 struct Glow: ViewModifier {
   let on: Bool
   let color: Color
   var radius: CGFloat = 6
+  @StateObject private var born = LocalState(Date())
+  @StateObject private var resting = LocalState(false)
 
   @ViewBuilder func body(content: Content) -> some View {
     if on {
-      TimelineView(.animation) { tl in
-        content.shadow(color: color.opacity(0.15 + 0.75 * breathe(tl.date)), radius: radius)
+      TimelineView(.animation(minimumInterval: nil, paused: resting.value)) { tl in
+        let seconds = resting.value ? glowSeconds : tl.date.timeIntervalSince(born.value)
+        content.shadow(color: color.opacity(0.15 + 0.75 * breathe(seconds)), radius: radius)
+      }
+      .onAppear {
+        born.value = Date()
+        resting.value = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + glowSeconds) { resting.value = true }
       }
     } else {
       content
@@ -1461,7 +1497,7 @@ struct SettingsView: View {
           }
           Spacer()
           if k?.saved == true {
-            DialogButton(title: "Remove") { m.runKeys(["remove", pid]) { _ in m.refresh() } }
+            DialogButton(title: "Remove") { m.removeKey(pid) }
           }
           DialogButton(title: k?.source != nil ? "Change" : "Add key", enabled: k != nil) { askKey(pid) }
         }
@@ -1996,7 +2032,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         note = "\(error)\n\n\(intro)"
         continue
       }
-      model.refresh()
+      model.keySaved(pid)
       return
     }
   }

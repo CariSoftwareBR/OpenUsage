@@ -6,7 +6,15 @@ import { join } from "node:path"
 import { clampPct, getJson, ProviderError, toMillis, type Provider, type ProviderUsage, type UsageExtra, type UsageWindow } from "./types.ts"
 
 // Undocumented, but it is what the Copilot extensions read for the quota bar.
-const USAGE_URL = "https://api.github.com/copilot_internal/user"
+const USAGE_PATH = "/copilot_internal/user"
+
+/**
+ * The API of the host a token belongs to, so an enterprise token never reaches another server.
+ * Undefined for a self-hosted GitHub Enterprise Server: Copilot's quota isn't served there.
+ */
+function usageUrl(host: string): string | undefined {
+  return host === "github.com" || host.endsWith(".ghe.com") ? `https://api.${host}${USAGE_PATH}` : undefined
+}
 
 const LABELS: Record<string, string> = {
   premium_interactions: "Monthly Premium",
@@ -39,25 +47,26 @@ async function allowedHosts(): Promise<Set<string>> {
   return hosts
 }
 
-function hostnameOf(host: string): string | undefined {
+/** apps.json keys are "github.com:<app id>", hosts.json ones just "github.com". */
+function hostnameOf(key: string): string | undefined {
   try {
-    return new URL(host.includes("://") ? host : `https://${host}`).hostname.toLowerCase()
+    return new URL(key.includes("://") ? key : `https://${key.split(":")[0]}`).hostname.toLowerCase()
   } catch {
     return undefined
   }
 }
 
 /** Entries of the plugins' apps.json / hosts.json whose host is exactly github.com or a known enterprise host. */
-async function pluginLogins(hosts?: ReadonlySet<string>): Promise<Array<{ user?: string; oauth_token?: string }>> {
+async function pluginLogins(hosts?: ReadonlySet<string>): Promise<Array<{ host: string; user?: string; oauth_token?: string }>> {
   const allowed = hosts ?? (await allowedHosts())
-  const found = []
+  const found: Array<{ host: string; user?: string; oauth_token?: string }> = []
   for (const file of ["apps.json", "hosts.json"]) {
     const raw = await readFile(join(pluginDir(), file), "utf8").catch(() => undefined)
     if (!raw) continue
     try {
       for (const [host, v] of Object.entries(JSON.parse(raw) ?? {})) {
         const name = hostnameOf(host)
-        if (name && allowed.has(name)) found.push(v as any)
+        if (name && allowed.has(name) && usageUrl(name)) found.push({ ...(v as any), host: name })
       }
     } catch {}
   }
@@ -78,17 +87,28 @@ function ghToken(hostname: string): Promise<string | undefined> {
   )
 }
 
-/** Plugin tokens first, then `gh auth token` for each known host. A dead plugin token must not hide a working login. */
-async function candidateTokens(): Promise<string[]> {
+/**
+ * Plugin tokens first, then `gh auth token` for each known host. A dead plugin token must not hide a working login.
+ * Lazy: starting gh can take seconds, so it only runs when no plugin token worked.
+ */
+async function* candidates(): AsyncGenerator<{ token: string; url: string }> {
   const hosts = await allowedHosts()
-  const tokens: string[] = []
-  const add = (token?: string) => {
-    const value = token?.trim()
-    if (value && !tokens.includes(value)) tokens.push(value)
+  const seen = new Set<string>()
+  const fresh = (host: string, raw?: string) => {
+    const token = raw?.trim()
+    const url = usageUrl(host)
+    if (!token || !url || seen.has(`${host} ${token}`)) return undefined
+    seen.add(`${host} ${token}`)
+    return { token, url }
   }
-  for (const login of await pluginLogins(hosts)) add(login.oauth_token)
-  for (const host of hosts) add(await ghToken(host))
-  return tokens
+  for (const login of await pluginLogins(hosts)) {
+    const c = fresh(login.host, login.oauth_token)
+    if (c) yield c
+  }
+  for (const host of hosts) {
+    const c = usageUrl(host) ? fresh(host, await ghToken(host)) : undefined
+    if (c) yield c
+  }
 }
 
 function plan(body: any): string | undefined {
@@ -136,23 +156,22 @@ function usageFrom(body: any): ProviderUsage {
   } satisfies ProviderUsage
 }
 
-const signedOut = (e: unknown) => e instanceof ProviderError && e.message.includes("sign in again")
+/** Rejected, or an account without Copilot: another login on this machine may still have it. */
+const tryNext = (e: unknown) => e instanceof ProviderError && /sign in again|HTTP 404|no usage data/.test(e.message)
 
 export const copilot: Provider = {
   id: "copilot",
   name: "Copilot",
   async fetch(signal) {
-    const tokens = await candidateTokens()
-    if (!tokens.length) throw new ProviderError("not signed in, run gh auth login")
-    let last: unknown
-    for (let i = 0; i < tokens.length; i++) {
+    let last: unknown = new ProviderError("not signed in, run gh auth login")
+    for await (const { token, url } of candidates()) {
       try {
         const body = await getJson(
-          USAGE_URL,
+          url,
           {
             signal,
             headers: {
-              Authorization: `token ${tokens[i]}`,
+              Authorization: `token ${token}`,
               Accept: "application/json",
               "Editor-Version": "vscode/1.100.0",
               "Editor-Plugin-Version": "copilot-chat/0.27.0",
@@ -164,8 +183,8 @@ export const copilot: Provider = {
         )
         return usageFrom(body)
       } catch (e) {
+        if (!tryNext(e)) throw e
         last = e
-        if (!signedOut(e) || i === tokens.length - 1) throw e
       }
     }
     throw last

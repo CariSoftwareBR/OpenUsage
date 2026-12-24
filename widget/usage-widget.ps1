@@ -1,7 +1,7 @@
 ﻿<#
   Floating Claude / Codex / Cursor usage widget.
   Plain PowerShell + WPF (built into Windows): nothing to download.
-  Data comes from ..\scripts\usage-json.ts, run with Node (>= 22.6).
+  Data comes from ..\scripts\usage-json.ts, run with Node (>= 22.13).
 
   Run:  double-click widget\usage-widget.vbs
 #>
@@ -172,8 +172,25 @@ foreach ($n in 'Frame', 'FrameShimmer', 'Header', 'GearBtn', 'GearDot', 'AddBtn'
   'BarFrame', 'Shimmer', 'BarGrip', 'BarChips', 'BarTools', 'BarRefresh', 'BarGear') { $ui[$n] = $win.FindName($n) }
 
 $area = [System.Windows.SystemParameters]::WorkArea
-$win.Left = if ($null -ne $state.x) { [double]$state.x } else { $area.Right - 330 }
-$win.Top = if ($null -ne $state.y) { [double]$state.y } else { $area.Top + 16 }
+# Whether the title bar of a widget saved at $x, $y can still be reached: its monitor may be gone since.
+function Test-OnScreen([double]$x, [double]$y, [double]$width) {
+  # Screens are in pixels, WPF in units of the primary screen's scale.
+  $k = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / [System.Windows.SystemParameters]::PrimaryScreenWidth
+  foreach ($scr in [System.Windows.Forms.Screen]::AllScreens) {
+    $a = $scr.Bounds
+    $w = [math]::Min($x + $width, $a.Right / $k) - [math]::Max($x, $a.Left / $k)
+    $h = [math]::Min($y + 46, $a.Bottom / $k) - [math]::Max($y, $a.Top / $k)
+    if ($w -ge 40 -and $h -ge 20) { return $true }
+  }
+  return $false
+}
+$savedX = $state.x; $savedY = $state.y; $savedRight = $state.right
+if ($null -ne $savedX -and $null -ne $savedY) {
+  $savedWidth = if ($null -ne $savedRight) { [math]::Max(40, $savedRight - $savedX) } else { 320 }
+  if (-not (Test-OnScreen $savedX $savedY $savedWidth)) { $savedX = $null; $savedY = $null; $savedRight = $null }
+}
+$win.Left = if ($null -ne $savedX) { [double]$savedX } else { $area.Right - 330 }
+$win.Top = if ($null -ne $savedY) { [double]$savedY } else { $area.Top + 16 }
 $win.Topmost = if ($null -ne $state.topmost) { [bool]$state.topmost } else { $true }
 
 # ---- formatting ---------------------------------------------------------------
@@ -1148,6 +1165,21 @@ function Set-LayoutFrame {
   }
 }
 
+# The key that seals Cursor's sign-in, base64, or '' when there is none. Unlocked here because this process already
+# runs .NET: node would have to start a PowerShell for it on every refresh.
+function Get-CursorKey {
+  try {
+    $raw = [IO.File]::ReadAllText((Join-Path $env:APPDATA 'Cursor\Local State'))
+    if ($raw -notmatch '"encrypted_key"\s*:\s*"([A-Za-z0-9+/=]+)"') { return '' }
+    $sealed = [Convert]::FromBase64String($Matches[1])
+    if ($sealed.Length -le 5 -or [Text.Encoding]::ASCII.GetString($sealed, 0, 5) -ne 'DPAPI') { return '' }
+    Add-Type -AssemblyName System.Security
+    $blob = New-Object byte[] ($sealed.Length - 5)
+    [Array]::Copy($sealed, 5, $blob, 0, $blob.Length)
+    return [Convert]::ToBase64String([System.Security.Cryptography.ProtectedData]::Unprotect($blob, $null, 'CurrentUser'))
+  } catch { return '' }
+}
+
 function Start-Refresh {
   # While the providers are being detected the switches aren't settled yet; detection refreshes when done.
   if ($script:proc -or $script:detectProc) { return }
@@ -1163,6 +1195,10 @@ function Start-Refresh {
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
   $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+  if ($ids -contains 'cursor') {
+    $cursorKey = Get-CursorKey
+    if ($cursorKey) { $psi.EnvironmentVariables['OPENUSAGE_CURSOR_KEY'] = $cursorKey }
+  }
   try {
     $script:proc = [System.Diagnostics.Process]::Start($psi)
     # Read asynchronously so a full pipe never blocks the child.
@@ -1882,8 +1918,11 @@ function Complete-Update {
 # The new code only runs in a new process: start one after this one has let go of the single-instance mutex.
 function Restart-Widget {
   $vbs = Join-Path $PSScriptRoot 'usage-widget.vbs'
-  $cmd = "Start-Sleep 2; Start-Process wscript.exe -ArgumentList '`"$vbs`"'"
-  Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', $cmd
+  $quoted = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent("`"$vbs`"")
+  $cmd = "Start-Sleep 2; Start-Process wscript.exe -ArgumentList '$quoted'"
+  # Encoded: on a plain command line the quotes around the path are lost, and a path with a space breaks in two.
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+  Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', $encoded
   $script:quitting = $true
   $win.Close()
 }
@@ -2388,7 +2427,7 @@ function Test-RightHalf([double]$width) {
 }
 # On the right half of the screen the widget keeps its right edge where it was put: the strip grows leftward as
 # accounts arrive, and switching layouts doesn't push it off the screen. Elsewhere it keeps its left edge.
-$script:anchorRight = if ($null -ne $state.right) { [double]$state.right } else { $null }
+$script:anchorRight = if ($null -ne $savedRight) { [double]$savedRight } else { $null }
 function Save-Position {
   $script:anchorRight = if (Test-RightHalf $win.ActualWidth) { $win.Left + $win.ActualWidth } else { $null }
   Set-State @{ x = $win.Left; y = $win.Top; right = $script:anchorRight }
@@ -2400,7 +2439,7 @@ $win.add_SizeChanged({
   Set-State @{ x = $win.Left }
 })
 # Saved by an older version without the right edge: work it out once shown.
-if ($null -eq $state.right -and $null -ne $state.x) { $win.add_ContentRendered({ if ($null -eq $script:anchorRight) { Save-Position } }) }
+if ($null -eq $savedRight -and $null -ne $state.x) { $win.add_ContentRendered({ if ($null -eq $script:anchorRight) { Save-Position } }) }
 $ui.ModeBtn.add_Click({
   $script:display = if ($script:display -eq 'used') { 'remaining' } else { 'used' }
   Set-State @{ display = $script:display }

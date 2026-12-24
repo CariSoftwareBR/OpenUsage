@@ -14,9 +14,9 @@ if ! python3 -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository
 fi
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "warning: node not found on PATH; install Node.js >= 22.6" >&2
-elif ! node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)'; then
-  echo "warning: Node.js $(node -v) is too old; OpenUsage needs >= 22.6" >&2
+  echo "warning: node not found on PATH; install Node.js >= 22.13" >&2
+elif ! node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=13)?0:1)'; then
+  echo "warning: Node.js $(node -v) is too old; OpenUsage needs >= 22.13" >&2
 fi
 
 python3 "$ROOT/widget-linux/openusage.py" --install
