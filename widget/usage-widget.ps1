@@ -187,7 +187,11 @@ function Test-OnScreen([double]$x, [double]$y, [double]$width) {
 $savedX = $state.x; $savedY = $state.y; $savedRight = $state.right
 if ($null -ne $savedX -and $null -ne $savedY) {
   $savedWidth = if ($null -ne $savedRight) { [math]::Max(40, $savedRight - $savedX) } else { 320 }
-  if (-not (Test-OnScreen $savedX $savedY $savedWidth)) { $savedX = $null; $savedY = $null; $savedRight = $null }
+  if (-not (Test-OnScreen $savedX $savedY $savedWidth)) {
+    # Back to the corner, held by its right edge: the strip is wider than the panel and has to grow leftward.
+    $savedX = $area.Right - 330; $savedY = $area.Top + 16; $savedRight = $area.Right - 10
+    Set-State @{ x = $savedX; y = $savedY; right = $savedRight }
+  }
 }
 $win.Left = if ($null -ne $savedX) { [double]$savedX } else { $area.Right - 330 }
 $win.Top = if ($null -ne $savedY) { [double]$savedY } else { $area.Top + 16 }
