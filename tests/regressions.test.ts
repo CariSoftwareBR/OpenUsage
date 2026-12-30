@@ -4,12 +4,13 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { after, beforeEach, test } from "node:test"
 
 // The accent and the space are on purpose: paths like this one used to break the Windows commands.
 const root = mkdtempSync(join(tmpdir(), "openusage-"))
 const home = join(root, "João Silva")
-for (const k of Object.keys(process.env)) if (/^(OPENROUTER|ZAI|GLM|CLAUDE_CONFIG|CODEX_HOME|GH_|GITHUB_TOKEN)/.test(k)) delete process.env[k]
+for (const k of Object.keys(process.env)) if (/^(OPENROUTER|OPENCODE|ZAI|GLM|CLAUDE_CONFIG|CODEX_HOME|GH_|GITHUB_TOKEN)/.test(k)) delete process.env[k]
 Object.assign(process.env, {
   HOME: home,
   USERPROFILE: home,
@@ -23,7 +24,7 @@ Object.assign(process.env, {
 const realPath = process.env.PATH
 process.env.PATH = "" // no gh
 
-const { fetchUsage } = await import("../src/providers/index.ts")
+const { fetchUsage, PROVIDERS } = await import("../src/providers/index.ts")
 const { findKey } = await import("../src/providers/keys.ts")
 const { isWin, shimText, shimTextTarget } = await import("../scripts/account-kinds.ts")
 
@@ -112,6 +113,57 @@ test("keys: opencode.jsonc may have comments and trailing commas", async () => {
   )
   const found = await findKey({ id: "openrouter", toolIds: ["openrouter"], envs: [], files: [] })
   assert.equal(found?.key, 'sk-,}//"1')
+})
+
+function putOpenCode(...rows: Array<[integration: string, value: unknown]>) {
+  const dir = join(home, ".local", "share", "opencode")
+  mkdirSync(dir, { recursive: true })
+  const db = new DatabaseSync(join(dir, "opencode.db"))
+  db.exec("CREATE TABLE IF NOT EXISTS credential (integration_id TEXT, value TEXT, active INTEGER, time_updated INTEGER); DELETE FROM credential")
+  for (const [id, value] of rows) db.prepare("INSERT INTO credential VALUES (?, ?, 1, 1)").run(id, JSON.stringify(value))
+  db.close()
+}
+const openCodeLogin = (server = "https://opencode.ai/console", expires = Date.now() + 3_600_000) => ({
+  type: "oauth",
+  access: "OAUTH",
+  refresh: "REFRESH",
+  expires,
+  metadata: { server, accountID: "acc", orgID: "org" },
+})
+const goUsage = { usage: { weekly: { percent: 40, resetsAt: "2027-01-04T00:00:00.000Z" } } }
+
+test("opencode-go: uses the OpenCode account sign-in, but a Go key wins", async () => {
+  const sent: string[] = []
+  mockFetch((url, init) => (sent.push(`${new URL(url).host} ${init.headers.Authorization}`), json(goUsage)))
+  putOpenCode(["opencode", openCodeLogin()])
+  const u = await fetchUsage("opencode-go")
+  assert.equal(u.error, undefined)
+  assert.equal(u.windows[0]?.usedPct, 40)
+  putOpenCode(["opencode", openCodeLogin()], ["opencode-go", { type: "key", key: "GO" }])
+  await fetchUsage("opencode-go")
+  assert.deepEqual(sent, ["opencode.ai Bearer OAUTH", "opencode.ai Bearer GO"])
+})
+
+test("opencode-go: a token that expired or came from another server is never sent", async () => {
+  mockFetch(() => assert.fail("nothing should be sent"))
+  putOpenCode(["opencode", openCodeLogin(undefined, Date.now() - 1000)])
+  assert.match((await fetchUsage("opencode-go")).error ?? "", /expired/)
+  for (const server of ["https://opencode.ai.evil.example", "http://opencode.ai", "https://console.corp.example"]) {
+    putOpenCode(["opencode", openCodeLogin(server)])
+    assert.match((await fetchUsage("opencode-go")).error ?? "", /no OpenCode Go key/)
+  }
+})
+
+test("opencode-go: an account without Go isn't detected, and one with Go stays detected offline", async () => {
+  putOpenCode(["opencode", openCodeLogin()])
+  mockFetch(() => json({ usage: {} }))
+  assert.equal(await PROVIDERS["opencode-go"].detect(), false)
+  mockFetch(() => json(goUsage))
+  assert.equal(await PROVIDERS["opencode-go"].detect(), true)
+  mockFetch(() => {
+    throw new Error("offline")
+  })
+  assert.equal(await PROVIDERS["opencode-go"].detect(), true)
 })
 
 test("accounts: a command points at its folder, also with an accent in the home path", () => {
