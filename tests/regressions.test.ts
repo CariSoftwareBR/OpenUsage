@@ -89,7 +89,7 @@ test("grok: a refresh token is never sent twice", async () => {
   const jwt = (exp: number) => `x.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.y`
   const now = Date.now() / 1000
   for (const exp of [now - 60, now + 3600]) {
-    put(join(home, ".grok", "auth.json"), { "iss::cid": { key: jwt(exp), refresh_token: "R0" } })
+    put(join(home, ".grok", "auth.json"), { "https://auth.x.ai::cid": { key: jwt(exp), refresh_token: "R0" } })
     const spent: string[] = []
     mockFetch((url, init) => {
       if (!url.includes("oauth2/token")) return json({}, 401)
@@ -98,6 +98,43 @@ test("grok: a refresh token is never sent twice", async () => {
     })
     assert.match((await fetchUsage("grok")).error ?? "", /sign in again/)
     assert.deepEqual(spent, ["R0"])
+  }
+})
+
+const tokenFrom = (iss: string, exp = Date.now() / 1000 + 3600) =>
+  `x.${Buffer.from(JSON.stringify({ iss, exp, sub: "auth0|user_1" })).toString("base64url")}.y`
+
+test("grok: a Cursor sign-in is only sent to Cursor, and shows its limit", async () => {
+  const key = tokenFrom("https://authentication.cursor.sh")
+  put(join(home, ".grok", "auth.json"), { "cursor::session": { key, refresh_token: key, oidc_issuer: "https://cursor.com" } })
+  const now = Date.now()
+  const hosts = new Set<string>()
+  mockFetch((url) => {
+    hosts.add(new URL(url).host)
+    return url.includes("get-current-period-usage")
+      ? json({ planUsage: { totalPercentUsed: 20 }, billingCycleStart: String(now), billingCycleEnd: String(now + 7 * 86_400_000) })
+      : json({ membershipType: "pro" })
+  })
+  const u = await fetchUsage("grok")
+  assert.equal(u.error, undefined)
+  assert.deepEqual([u.id, u.name, u.plan], ["grok", "Grok", "via Cursor"])
+  assert.deepEqual(u.windows.map((w) => [w.label, w.usedPct]), [["Weekly", 20]])
+  mockFetch((url) => (hosts.add(new URL(url).host), json({}, 401)))
+  assert.match((await fetchUsage("grok")).error ?? "", /run grok login/)
+  assert.deepEqual([...hosts], ["cursor.com"])
+})
+
+test("grok: an expired Cursor sign-in or one from another issuer is never sent", async () => {
+  mockFetch(() => assert.fail("nothing should be sent"))
+  const cases: Array<[string, unknown, RegExp]> = [
+    ["cursor::session", { key: tokenFrom("https://authentication.cursor.sh", 1), refresh_token: "R", oidc_issuer: "https://cursor.com" }, /run grok login/],
+    ["https://acme.okta.com::cid", { key: tokenFrom("https://acme.okta.com", 1), refresh_token: "R" }, /this kind of sign-in/],
+    ["https://auth.x.ai::cid", { key: tokenFrom("https://authentication.cursor.sh"), refresh_token: "R" }, /this kind of sign-in/],
+    ["https://auth.x.ai.evil.example::cid", { key: "opaque", refresh_token: "R" }, /this kind of sign-in/],
+  ]
+  for (const [id, entry, error] of cases) {
+    put(join(home, ".grok", "auth.json"), { [id]: entry })
+    assert.match((await fetchUsage("grok")).error ?? "", error)
   }
 })
 
