@@ -218,7 +218,8 @@ async function currentPeriod(token: string, signal?: AbortSignal): Promise<any> 
   ).catch(() => undefined)
 }
 
-async function fetchUsage(token: string, signal?: AbortSignal): Promise<ProviderUsage> {
+/** Usage for a Cursor session token. Also used by Grok, which can be signed in with a Cursor account. */
+export async function fetchUsage(token: string, signal?: AbortSignal): Promise<ProviderUsage> {
   const [summary, period] = await Promise.all([usageSummary(token, signal), currentPeriod(token, signal)])
   return toUsage(summary, period)
 }

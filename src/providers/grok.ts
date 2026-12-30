@@ -1,6 +1,7 @@
 import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { fetchUsage as cursorUsage } from "./cursor.ts"
 import { clampPct, jwtPayload, ProviderError, toMillis, type Provider, type ProviderUsage, type UsageExtra, type UsageWindow } from "./types.ts"
 
 // The same calls the Grok CLI makes for `/usage`.
@@ -18,6 +19,8 @@ interface Entry {
   expires_at?: string
   expires?: string
   oidc_client_id?: string
+  oidc_issuer?: string
+  email?: string | null
 }
 
 function parseAuth(raw: string | undefined): Record<string, Entry> | undefined {
@@ -78,6 +81,38 @@ async function readAuth(): Promise<Record<string, Entry>> {
     }
   }
   return auth
+}
+
+function hostOf(url: unknown): string | undefined {
+  try {
+    return new URL(String(url)).hostname.toLowerCase()
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Who issued a login. The Grok CLI also signs in with a Cursor account or a company's own identity provider,
+ * and a token may only go to its issuer. Every issuer the entry names has to agree.
+ */
+function issuerOf(entryKey: string, e: Entry): "xai" | "cursor" | undefined {
+  const hosts = [e.oidc_issuer, jwtPayload(e.key ?? "")?.iss, entryKey.split("::")[0]].map(hostOf).filter((h) => h != null)
+  const all = (...domains: string[]) => hosts.length > 0 && hosts.every((h) => domains.some((d) => h === d || h.endsWith(`.${d}`)))
+  if (all("x.ai")) return "xai"
+  if (all("cursor.com", "cursor.sh")) return "cursor"
+  return undefined
+}
+
+/** A Cursor sign-in spends the Cursor account's own limit, so this is the same number the Cursor card shows. */
+async function viaCursor(e: Entry, signal?: AbortSignal): Promise<ProviderUsage> {
+  const signIn = () => Object.assign(new ProviderError("Grok: sign in again, run grok login"), { auth: true })
+  const exp = expiresAt(e)
+  // The CLI renews it. Its refresh token belongs to Cursor and must never reach xAI's token endpoint.
+  if (exp && exp <= Date.now()) throw signIn()
+  const u = await cursorUsage(e.key!.trim(), signal).catch((err) => {
+    throw err instanceof ProviderError && err.message.includes("sign in again") ? signIn() : err
+  })
+  return { ...u, id: "grok", name: "Grok", plan: "via Cursor" }
 }
 
 function expiresAt(e: Entry): number | undefined {
@@ -182,6 +217,21 @@ export const grok: Provider = {
     let lastError: unknown = new ProviderError("Grok: sign in again, run grok login")
     for (const [entryKey, e] of Object.entries(auth)) {
       if (!e?.key) continue
+      const issuer = issuerOf(entryKey, e)
+      if (!issuer) {
+        lastError = new ProviderError("Grok: usage isn't available for this kind of sign-in")
+        continue
+      }
+      const account = e.email ? { account: e.email } : {}
+      if (issuer === "cursor") {
+        try {
+          return { ...(await viaCursor(e, signal)), ...account }
+        } catch (err) {
+          lastError = err
+          if (!(err as any)?.auth) throw err
+          continue
+        }
+      }
       let token: string | undefined = e.key
       let refreshed = false
       const exp = expiresAt(e)
@@ -193,7 +243,7 @@ export const grok: Provider = {
         if (!token) continue
       }
       try {
-        return await usage(token, signal)
+        return { ...(await usage(token, signal)), ...account }
       } catch (err) {
         lastError = err
         if (!(err as any)?.auth) throw err
@@ -201,11 +251,11 @@ export const grok: Provider = {
         if (refreshed) continue
         // Rejected before it expired: one refresh and retry.
         const fresh = await refresh(entryKey, e)
-        if (fresh) return usage(fresh, signal)
+        if (fresh) return { ...(await usage(fresh, signal)), ...account }
       }
     }
     throw lastError
   },
-  account: () => readAuth().then((a) => Object.values(a).find((e: any) => e?.key && e.email) as any).then((e) => e?.email),
+  account: () => readAuth().then((a) => Object.values(a).find((e) => e?.key)?.email ?? undefined),
   detect: () => readAuth().then(() => true, () => false),
 }
