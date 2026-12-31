@@ -1,9 +1,10 @@
 // Runs against a throwaway home and a fake network: nothing on this machine is read, nothing leaves it.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { DatabaseSync } from "node:sqlite"
 import { after, beforeEach, test } from "node:test"
 
@@ -99,6 +100,32 @@ test("grok: a refresh token is never sent twice", async () => {
     assert.match((await fetchUsage("grok")).error ?? "", /sign in again/)
     assert.deepEqual(spent, ["R0"])
   }
+})
+
+test("grok: concurrent refreshes spend a refresh token only once", async () => {
+  const jwt = (exp: number) => `x.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.y`
+  const now = Date.now() / 1000
+  put(join(home, ".grok", "auth.json"), { "https://auth.x.ai::cid": { key: jwt(now - 60), refresh_token: "R0" } })
+  const spent: string[] = []
+  let liveRefresh = "R0"
+  globalThis.fetch = (async (url: any, init: any) => {
+    const href = String(url)
+    if (href.includes("oauth2/token")) {
+      const sent = String(init.body.get("refresh_token"))
+      spent.push(sent)
+      await new Promise((r) => setTimeout(r, 80))
+      if (sent !== liveRefresh) return json({}, 401)
+      liveRefresh = `R${spent.length}`
+      return json({ access_token: jwt(now + 7200), refresh_token: liveRefresh, expires_in: 7200 })
+    }
+    if (href.includes("/billing"))
+      return json({ config: { currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", end: new Date(Date.now() + 86_400_000).toISOString() }, creditUsagePercent: 10 } })
+    return json({})
+  }) as typeof fetch
+  const [a, b] = await Promise.all([fetchUsage("grok"), fetchUsage("grok")])
+  assert.equal(a.error, undefined)
+  assert.equal(b.error, undefined)
+  assert.deepEqual(spent, ["R0"])
 })
 
 const tokenFrom = (iss: string, exp = Date.now() / 1000 + 3600) =>
@@ -215,4 +242,38 @@ test("accounts: a command points at its folder, also with an accent in the home 
   writeFileSync(file, text.replace("call claude %*", probe))
   const out = execFileSync(join(process.env.SystemRoot!, "System32", "cmd.exe"), ["/d", "/c", file], { env: { ...process.env, PATH: realPath } })
   assert.equal(Buffer.from(out.toString().trim(), "hex").toString(), dir)
+})
+
+test("accounts: remove-account refuses a home folder that is not an extra account", () => {
+  const backup = join(home, ".codex-backup")
+  mkdirSync(backup, { recursive: true })
+  writeFileSync(join(backup, "notes.txt"), "keep")
+  const script = join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "remove-account.ts")
+  const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: realPath }
+  let refused = false
+  try {
+    execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", script, "codex", ".codex-backup", "--json"], {
+      env,
+      encoding: "utf8",
+    })
+  } catch (e: any) {
+    refused = true
+    const body = JSON.parse(String(e.stdout || "{}"))
+    assert.match(String(body.error ?? e.stderr ?? ""), /not an extra/)
+  }
+  assert.equal(refused, true)
+  assert.equal(existsSync(join(backup, "notes.txt")), true)
+
+  const extra = join(home, ".codex-2")
+  mkdirSync(extra, { recursive: true })
+  writeFileSync(join(extra, "auth.json"), JSON.stringify({ tokens: { access_token: "t" } }))
+  const removed = JSON.parse(
+    execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", script, "codex", ".codex-2", "--json"], {
+      env,
+      encoding: "utf8",
+    }),
+  )
+  assert.equal(removed.error, undefined)
+  assert.equal(removed.removed, ".codex-2")
+  assert.equal(existsSync(extra), false)
 })

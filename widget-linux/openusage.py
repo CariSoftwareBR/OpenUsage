@@ -110,15 +110,22 @@ def read_json(path, default):
         return default
 
 
+persist_error = ""
+
+
 def write_json(path, value):
+    global persist_error
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(value, f)
         os.replace(tmp, path)
+        persist_error = ""
+        return True
     except OSError:
-        pass
+        persist_error = "couldn't save settings"
+        return False
 
 
 settings = read_json(SETTINGS_FILE, {})
@@ -580,6 +587,8 @@ class Model:
         # API keys of OpenRouter / Z.ai, from scripts/keys.ts: {id: {name, url, source, saved}}.
         self.keys = {}
         self.keys_proc = None
+        self.keys_ready = False
+        self.keys_note = ""
         # Providers switched off: not fetched and not shown. At the first start only the ones set up on this machine
         # are on; "seen" remembers which were found, so one installed later turns on by itself and one switched off
         # stays off.
@@ -671,13 +680,18 @@ class Model:
                 error = r.get("error") or ""
             except (ValueError, TypeError, KeyError):
                 error = error or "couldn't read the keys"
+            self.keys_ready = True
+            self.keys_note = error
             if done:
                 done(error)
             self.changed()
 
         self.keys_proc = self.run_script("keys.ts", args, 40, finished, {"OPENUSAGE_KEY": key} if key else None)
-        if self.keys_proc is None and done:
-            done("node not found")
+        if self.keys_proc is None:
+            self.keys_ready = True
+            self.keys_note = "node not found"
+            if done:
+                done("node not found")
         return True
 
     def refresh(self):
@@ -760,7 +774,10 @@ class Model:
                 self.set_provider(pid, False)
             else:
                 self.refresh()
-        self.run_keys(["remove", pid], done=done)
+        self.keys_note = ""
+        if not self.run_keys(["remove", pid], done=done):
+            self.keys_note = "Busy, try again in a moment."
+            self.changed()
 
     def providers_on(self):
         return [p for p in PROVIDER_NAMES if p not in self.hidden]
@@ -1370,7 +1387,13 @@ class Spin(Gtk.DrawingArea):
         self.set_size_request(round(size * 1.3), round(size * 1.3))
         self.connect("draw", self.draw)
         if spinning:
-            self.add_tick_callback(lambda w, clock: (w.queue_draw(), True)[1])
+            self.spin_timer = GLib.timeout_add(33, self.spin_tick)
+
+    def spin_tick(self):
+        if not self.spinning:
+            return False
+        self.queue_draw()
+        return True
 
     def draw(self, _w, cr):
         w, h = self.get_allocated_width(), self.get_allocated_height()
@@ -1470,9 +1493,10 @@ class Floating(Gtk.Window):
         if on:
             self.shine_t0 = time.monotonic()
         if self.shine_tick is None:
-            self.shine_tick = self.shine.add_tick_callback(self.shine_step)
+            self.shine_tick = GLib.timeout_add(33, self.shine_step)
 
-    def shine_step(self, w, _clock):
+    def shine_step(self):
+        w = self.shine
         self.shine_alpha += ((1 if self.shining else 0) - self.shine_alpha) * 0.12
         w.queue_draw()
         if not self.shining and self.shine_alpha < 0.02:
@@ -1815,7 +1839,7 @@ class App(Gtk.Application):
         foot = hbox(8)
         self.footer = label(self.footer_markup())
         foot.pack_start(self.footer, False, False, 0)
-        foot.pack_end(label(span(m.last_error, 11.5, C["error"]), xalign=1, ellipsize=True), True, True, 0)
+        foot.pack_end(label(span(m.last_error or persist_error, 11.5, C["error"]), xalign=1, ellipsize=True), True, True, 0)
         root.pack_start(foot, False, False, 0)
         self.win.set_content(root)
 
@@ -1832,6 +1856,8 @@ class App(Gtk.Application):
         w.set_skip_taskbar_hint(True)
         w.connect("delete-event", lambda *_: self.close_settings() or True)
         self.settings_win = w
+        self.model.keys_ready = False
+        self.model.keys_note = ""
         self.model.run_keys([])
         # Opening plays the rows in one after the other; rebuilds while it stays open don't.
         self.settings_intro = True
@@ -1925,9 +1951,10 @@ class App(Gtk.Application):
             row = hbox(6)
             text = vbox(1)
             text.pack_start(logo_title(pid, PROVIDER_NAMES[pid], 13, weight=None), False, False, 0)
-            text.pack_start(label(span(key_status(k), 11, C["muted"])), False, False, 0)
+            note = m.keys_note or (key_status(k) if k or not m.keys_ready else "couldn't read the keys")
+            text.pack_start(label(span(note, 11, C["error"] if m.keys_note else C["muted"])), False, False, 0)
             row.pack_start(text, True, True, 0)
-            row.pack_end(dialog_button("Change" if k and k.get("source") else "Add key", lambda pid=pid: self.ask_key(pid), enabled=bool(k)), False, False, 0)
+            row.pack_end(dialog_button("Change" if k and k.get("source") else "Add key", lambda pid=pid: self.ask_key(pid), enabled=bool(k) or m.keys_ready), False, False, 0)
             if k and k.get("saved"):
                 row.pack_end(dialog_button("Remove", lambda pid=pid: m.remove_key(pid)), False, False, 0)
             root.pack_start(margins(row, bottom=10), False, False, 0)
