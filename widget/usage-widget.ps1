@@ -287,6 +287,13 @@ try {
 $script:lastError = ''
 $script:proc = $null
 
+function Save-Cache {
+  try {
+    New-Item -ItemType Directory -Force $StateDir | Out-Null
+    @{ updatedAt = $script:updatedAt; data = $script:data } | ConvertTo-Json -Depth 8 -Compress | Set-Content -Encoding UTF8 $CachePath
+  } catch {}
+}
+
 # In compact and bar modes a provider with no account at all (never signed in, no key, nothing to show) is left
 # out; the normal layout keeps it, with the hint on how to sign in.
 function Test-Shown($u) {
@@ -1184,6 +1191,12 @@ function Get-CursorKey {
   } catch { return '' }
 }
 
+function Request-Refresh {
+  # A click or the 5-minute timer during a refresh or detection asks for one more fetch when that run ends.
+  if ($script:proc -or $script:detectProc) { $script:refreshPending = $true; return }
+  Start-Refresh
+}
+
 function Start-Refresh {
   # While the providers are being detected the switches aren't settled yet; detection refreshes when done.
   if ($script:proc -or $script:detectProc) { return }
@@ -1229,6 +1242,7 @@ function Start-Detect {
   try {
     $script:detectProc = [System.Diagnostics.Process]::Start($psi)
     $script:detectOut = $script:detectProc.StandardOutput.ReadToEndAsync()
+    $script:detectStarted = Get-Date
   } catch {
     $script:detectProc = $null
     Start-Refresh
@@ -1237,7 +1251,18 @@ function Start-Detect {
 
 function Complete-Detect {
   $p = $script:detectProc
-  if (-not $p -or -not $p.HasExited) { return }
+  if (-not $p) { return }
+  if (-not $p.HasExited) {
+    if (((Get-Date) - $script:detectStarted).TotalSeconds -gt 30) {
+      try { $p.Kill() } catch {}
+      try { $null = $p.WaitForExit(5000) } catch {}
+      if (-not $p.HasExited) { return }
+      $script:detectProc = $null
+      if ($script:refreshPending) { $script:refreshPending = $false }
+      Start-Refresh
+    }
+    return
+  }
   $script:detectProc = $null
   try {
     # A run that failed (or printed nothing) found nothing out: leave the switches as they are.
@@ -1256,6 +1281,7 @@ function Complete-Detect {
     $script:knownProviders = $all
     Set-State @{ hiddenProviders = $script:hiddenProviders; seenProviders = $script:seenProviders; knownProviders = $script:knownProviders }
   } catch {}
+  if ($script:refreshPending) { $script:refreshPending = $false }
   if ($script:proc) { $script:refreshPending = $true } else { Start-Refresh }
 }
 
@@ -1265,6 +1291,9 @@ function Complete-Refresh {
   if (-not $p.HasExited) {
     if (((Get-Date) - $script:procStarted).TotalSeconds -gt 60) {
       try { $p.Kill() } catch {}
+      # Kill is asynchronous: a second Node must not start while the first can still refresh Grok.
+      try { $null = $p.WaitForExit(5000) } catch {}
+      if (-not $p.HasExited) { return }
       $script:lastError = 'timed out'
       $script:proc = $null
       Render
@@ -1292,10 +1321,7 @@ function Complete-Refresh {
     })
     $script:updatedAt = [DateTimeOffset]::Now.ToUnixTimeMilliseconds()
     $script:lastError = ''
-    try {
-      New-Item -ItemType Directory -Force $StateDir | Out-Null
-      @{ updatedAt = $script:updatedAt; data = $script:data } | ConvertTo-Json -Depth 8 -Compress | Set-Content -Encoding UTF8 $CachePath
-    } catch {}
+    Save-Cache
   } catch {
     $script:lastError = 'refresh failed'
   }
@@ -1834,11 +1860,13 @@ $($tiles -join "`n")
     }
     $key = "$($r.A.kind):$($r.A.folder)"
     $script:data = @($script:data | Where-Object { $_.key -ne $key })
+    Save-Cache
     Render
+    if (-not $script:acctDialogOpen -or -not $r.Card) { return }
     $fade = New-Anim 1 0 220 (New-Ease)
     $script:acctFading = $r.Card
     $fade.add_Completed({
-      $d.Rows.Children.Remove($script:acctFading)
+      if ($d.Rows.Children.Contains($script:acctFading)) { $d.Rows.Children.Remove($script:acctFading) }
       if (-not $d.Rows.Children.Count) { & $showEmpty }
     })
     $r.Card.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fade)
@@ -1874,10 +1902,30 @@ $($tiles -join "`n")
       & $finishRemove $r $res
     }
   })
-  $timer.Start()
+    $timer.Start()
+  $script:acctDialogOpen = $true
   $added = $dlg.ShowDialog()
   $timer.Stop()
+  $script:acctDialogOpen = $false
   if ($added -and $script:acctAdd) { Add-Account $script:acctAdd }
+}
+
+# Finishes a removal after the accounts dialog was closed: the folder is already gone, so the card and cache must follow.
+function Complete-Acct {
+  if ($script:acctDialogOpen) { return }
+  $job = $script:acctJob
+  if (-not $job -or -not $job.Proc.HasExited) { return }
+  $script:acctJob = $null
+  if ($script:acctListing) { $script:acctListing = $false; return }
+  $r = $script:acctRemoving
+  $script:acctRemoving = $null
+  $res = $null
+  try { $res = $job.Out.Result | ConvertFrom-Json } catch {}
+  if (-not $r -or -not $res -or $res.error) { return }
+  $key = "$($r.A.kind):$($r.A.folder)"
+  $script:data = @($script:data | Where-Object { $_.key -ne $key })
+  Save-Cache
+  Render
 }
 
 # ---- update -------------------------------------------------------------------
@@ -1944,6 +1992,8 @@ function Restart-Widget {
 $KeyedProviders = @('openrouter', 'zai')
 $script:keys = @{}
 $script:keysProc = $null
+$script:keysReady = $false
+$script:acctDialogOpen = $false
 
 # Runs scripts\keys.ts; $onDone gets the error text ('' when none) once it is back. $false only when one is still running.
 function Start-Keys([string[]]$arguments, [string]$key, [scriptblock]$onDone) {
@@ -1989,7 +2039,7 @@ function Complete-Keys {
 # "No key yet", "Saved here", "Found in OpenCode", "From OPENROUTER_API_KEY".
 function Get-KeyStatus([string]$id) {
   $k = $script:keys[$id]
-  if (-not $k) { return 'Looking for a key...' }
+  if (-not $k) { return $(if ($script:keysReady) { "Couldn't read the keys" } else { 'Looking for a key...' }) }
   if (-not $k.source) { return 'No key yet' }
   if ($k.saved) { return 'Saved here' }
   if ($k.source -match '^[A-Z0-9_]+$' -or $k.source -match '[\\/]') { return "From $($k.source)" }
@@ -2168,7 +2218,7 @@ $($keyRows -join "`n")
       $k = $script:keys[$id]
       $dlg.FindName("KeyInfo_$id").Text = Get-KeyStatus $id
       $dlg.FindName("KeyBtn_$id").Content = if ($k -and $k.source) { 'Change' } else { 'Add key' }
-      $dlg.FindName("KeyBtn_$id").IsEnabled = [bool]$k
+      $dlg.FindName("KeyBtn_$id").IsEnabled = [bool]$k -or $script:keysReady
       $dlg.FindName("KeyDel_$id").Visibility = if ($k -and $k.saved) { 'Visible' } else { 'Collapsed' }
     }
   }
@@ -2190,12 +2240,12 @@ $($keyRows -join "`n")
     $dlg.FindName("KeyDel_$id").add_Click({
       param($s)
       $script:keyRemoving = [string]$s.Tag
-      $null = Start-Keys @('remove', $script:keyRemoving) '' {
+      if (-not (Start-Keys @('remove', $script:keyRemoving) '' {
         param($err)
         & $syncKeys
         # No other key on the PC: nothing left to show.
         if (-not $script:keys[$script:keyRemoving].source) { & $setShown $script:keyRemoving $false }
-      }
+      })) { Show-Message 'Busy, try again in a moment.' }
     })
   }
   # Switching on a provider that needs a key it doesn't have asks for one.
@@ -2211,7 +2261,12 @@ $($keyRows -join "`n")
     })
   }
   & $syncKeys
-  $null = Start-Keys @() '' { param($err) & $syncKeys }
+  $script:keysReady = $false
+  $null = Start-Keys @() '' {
+    param($err)
+    $script:keysReady = $true
+    & $syncKeys
+  }
 
   $d.UsedOpt.IsChecked = $script:display -eq 'used'
   $d.LeftOpt.IsChecked = $script:display -ne 'used'
@@ -2404,7 +2459,7 @@ $startupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'usage-widget
 $desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'OpenUsage.lnk'
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $null = $menu.Items.Add('Show / hide', $null, { Toggle-Window })
-$null = $menu.Items.Add('Refresh', $null, { Start-Refresh })
+$null = $menu.Items.Add('Refresh', $null, { Request-Refresh })
 $null = $menu.Items.Add('Settings', $null, { Show-Settings })
 $null = $menu.Items.Add('Accounts...', $null, { Show-Accounts })
 $null = $menu.Items.Add('-')
@@ -2424,7 +2479,7 @@ $ui.Header.add_MouseLeftButtonDown({ $win.DragMove(); Save-Position })
 # The bar drags from anywhere but its buttons, and its menu is the tray's.
 $ui.BarFrame.add_MouseLeftButtonDown({ $win.DragMove(); Save-Position })
 $ui.BarFrame.add_MouseRightButtonUp({ $menu.Show([System.Windows.Forms.Cursor]::Position) })
-$ui.BarRefresh.add_Click({ Start-Refresh })
+$ui.BarRefresh.add_Click({ Request-Refresh })
 $ui.BarGear.add_Click({ Show-Settings })
 $ui.BarFrame.add_MouseEnter({ $ui.BarTools.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (New-Anim $ui.BarTools.Opacity 1 180 (New-Ease))) })
 $ui.BarFrame.add_MouseLeave({ $ui.BarTools.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (New-Anim $ui.BarTools.Opacity 0.35 400 (New-Ease))) })
@@ -2457,7 +2512,7 @@ $ui.ModeBtn.add_Click({
 })
 $ui.GearBtn.add_Click({ Show-Settings })
 $ui.AddBtn.add_Click({ Show-Accounts })
-$ui.RefreshBtn.add_Click({ Start-Refresh })
+$ui.RefreshBtn.add_Click({ Request-Refresh })
 $ui.MinBtn.add_Click({ Set-Minimized (-not $script:minimized) })
 $ui.HideBtn.add_Click({ Toggle-Window })
 $win.add_Closing({ param($s, $e) if (-not $script:quitting) { $e.Cancel = $true; Toggle-Window } })
@@ -2473,11 +2528,12 @@ $poll.add_Tick({
   Complete-Logins
   Complete-Update
   Complete-Keys
+  Complete-Acct
 })
 $poll.Start()
 $tick = New-Object System.Windows.Threading.DispatcherTimer
 $tick.Interval = [TimeSpan]::FromMinutes($RefreshMinutes)
-$tick.add_Tick({ Start-Refresh })
+$tick.add_Tick({ Request-Refresh })
 $tick.Start()
 # Look for a new version at start and once a day; the gear gets a dot when there is one.
 $daily = New-Object System.Windows.Threading.DispatcherTimer

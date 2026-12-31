@@ -126,6 +126,8 @@ final class Model: ObservableObject {
   @Published var gauge = defaults.string(forKey: "gauge") == "bar" ? "bar" : "ring"
   @Published var update = UpdateState()
   @Published var keys: [String: KeyInfo] = [:]
+  @Published var keysReady = false
+  @Published var keysNote = ""
   /**
    * Providers switched off: not fetched and not shown. At the first start only the ones set up on this Mac are on;
    * "seen" remembers which were found, so one installed later turns on by itself and one switched off stays off.
@@ -287,13 +289,17 @@ final class Model: ObservableObject {
 
   /** Forgets the key pasted here; with no other key on this Mac there is nothing left to show. */
   func removeKey(_ id: String) {
-    runKeys(["remove", id]) { error in
+    keysNote = ""
+    guard runKeys(["remove", id], done: { error in
       let othersOn = providerNames.contains { $0.id != id && !self.hiddenProviders.contains($0.id) }
       if error.isEmpty && self.keys[id]?.source == nil && othersOn {
         self.setProvider(id, on: false)
       } else {
         self.refresh()
       }
+    }) else {
+      keysNote = "Busy, try again in a moment."
+      return
     }
   }
 
@@ -314,33 +320,46 @@ final class Model: ObservableObject {
       } else if error.isEmpty {
         error = "couldn't read the keys"
       }
+      self.keysReady = true
+      self.keysNote = error
       done?(error)
     }
-    if keysProc == nil { done?("node not found") }
+    if keysProc == nil {
+      keysReady = true
+      keysNote = "node not found"
+      done?("node not found")
+    }
     return true
   }
 
   /** "check" asks how far behind the remote this copy is; "apply" fast-forwards it and rebuilds the app. */
   func runUpdate(_ action: String) {
     guard updateProc == nil else { return }
-    update.busy = action
+    var started = update
+    started.busy = action
+    update = started
     updateProc = runScript("update.ts", [action], timeout: 180) { raw, _ in
       self.updateProc = nil
-      self.update.busy = ""
+      var next = self.update
+      next.busy = ""
       guard let r = try? JSONDecoder().decode(UpdateInfo.self, from: raw) else {
-        self.update.error = "update check failed"
+        next.error = "update check failed"
+        self.update = next
         return
       }
-      self.update.version = r.version ?? ""
-      self.update.commit = r.commit ?? ""
-      self.update.error = r.error ?? ""
-      if let b = r.behind { self.update.behind = b }
-      self.update.checked = true
+      next.version = r.version ?? ""
+      next.commit = r.commit ?? ""
+      next.error = r.error ?? ""
+      if let b = r.behind { next.behind = b }
+      next.checked = true
+      self.update = next
       if action == "apply", r.updated == true, r.error == nil { self.rebuildAndRelaunch() }
     }
     if updateProc == nil {
-      update.busy = ""
-      update.error = "node not found"
+      var failed = update
+      failed.busy = ""
+      failed.error = "node not found"
+      update = failed
     }
   }
 
@@ -762,7 +781,7 @@ struct Shimmer: View {
   var diagonal = true
 
   var body: some View {
-    TimelineView(.animation) { tl in
+    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { tl in
       let t = tl.date.timeIntervalSinceReferenceDate / 1.3
       let k = 0.5 - 0.5 * cos(Double.pi * (t - floor(t)))
       let c = -0.2 + 1.4 * k
@@ -889,7 +908,7 @@ struct HeaderButton: View {
 
   @ViewBuilder var glyph: some View {
     if spinning {
-      TimelineView(.animation) { tl in
+      TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { tl in
         let turns = tl.date.timeIntervalSinceReferenceDate / 0.9
         Text(title).rotationEffect(.degrees((turns - floor(turns)) * 360))
       }
@@ -1494,13 +1513,13 @@ struct SettingsView: View {
         HStack(spacing: 6) {
           VStack(alignment: .leading, spacing: 1) {
             LogoTitle(id: pid, text: k?.name ?? pid, size: 13, weight: .regular)
-            Text(keyStatus(k)).font(.system(size: 11)).foregroundColor(C.muted)
+            Text(m.keysNote.isEmpty ? keyStatus(k) : m.keysNote).font(.system(size: 11)).foregroundColor(m.keysNote.isEmpty ? C.muted : C.error)
           }
           Spacer()
           if k?.saved == true {
             DialogButton(title: "Remove") { m.removeKey(pid) }
           }
-          DialogButton(title: k?.source != nil ? "Change" : "Add key", enabled: k != nil) { askKey(pid) }
+          DialogButton(title: k?.source != nil ? "Change" : "Add key", enabled: k != nil || m.keysReady) { askKey(pid) }
         }
         .padding(.bottom, 10)
         .modifier(Intro(index: 9 + i, step: 0.03))
@@ -1896,6 +1915,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       p.orderFrontRegardless()
       return
     }
+    model.keysReady = false
+    model.keysNote = ""
     model.runKeys([])
     let host = HostingView(
       rootView: SettingsView(

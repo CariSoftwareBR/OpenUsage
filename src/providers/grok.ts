@@ -1,4 +1,4 @@
-import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
+import { open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fetchUsage as cursorUsage } from "./cursor.ts"
@@ -10,6 +10,49 @@ const TOKEN_URL = "https://auth.x.ai/oauth2/token"
 const DEFAULT_CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
 
 const authPath = () => join(process.env.GROK_HOME ?? join(homedir(), ".grok"), "auth.json")
+
+/** One refresh at a time across widget, probe and a second copy: the refresh token rotates. */
+let refreshChain: Promise<unknown> = Promise.resolve()
+
+async function withAuthLock<T>(fn: () => Promise<T>): Promise<T> {
+  let release!: () => void
+  const previous = refreshChain
+  refreshChain = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await previous.catch(() => {})
+  const lockPath = `${authPath()}.lock`
+  const started = Date.now()
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    for (;;) {
+      try {
+        handle = await open(lockPath, "wx")
+        break
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err
+        const age = await stat(lockPath).then(
+          (s) => Date.now() - s.mtimeMs,
+          () => 0,
+        )
+        if (age > 30_000) {
+          await unlink(lockPath).catch(() => {})
+          continue
+        }
+        if (Date.now() - started > 20_000) throw new ProviderError("Grok: could not refresh the login")
+        await new Promise((r) => setTimeout(r, 40))
+      }
+    }
+    return await fn()
+  } finally {
+    // Only the holder removes the lock: a waiter that gave up must not drop another process's lock.
+    if (handle) {
+      await handle.close().catch(() => {})
+      await unlink(lockPath).catch(() => {})
+    }
+    release()
+  }
+}
 
 interface Entry {
   key?: string
@@ -125,24 +168,32 @@ function expiresAt(e: Entry): number | undefined {
  * the refresh token rotates, so the CLI must find the new one in auth.json.
  */
 async function refresh(entryKey: string, e: Entry): Promise<string | undefined> {
-  const refreshToken = (e.refresh_token ?? e.refresh)?.trim()
-  if (!refreshToken) return undefined
-  const clientId = e.oidc_client_id?.trim() || entryKey.split("::").pop()?.trim() || DEFAULT_CLIENT_ID
-  const res = await fetch(TOKEN_URL, {
-    method: "POST",
-    signal: AbortSignal.timeout(15_000),
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grant_type: "refresh_token", client_id: clientId, refresh_token: refreshToken }),
-  }).catch(() => undefined)
-  if (!res?.ok) return undefined
-  const t: any = await res.json().catch(() => undefined)
-  const access = typeof t?.access_token === "string" ? t.access_token.trim() : ""
-  if (!access) return undefined
-  const exp = Number(t.expires_in) > 0 ? Date.now() + Number(t.expires_in) * 1000 : (expiresAt({ key: access }) ?? Date.now() + 3_600_000)
-  const rotated = typeof t.refresh_token === "string" ? t.refresh_token : undefined
-  // The server has already invalidated the old refresh token. Don't use the new one until auth.json has it.
-  await persistRefresh(entryKey, access, exp, rotated, typeof t.id_token === "string" ? t.id_token : undefined)
-  return access
+  return withAuthLock(async () => {
+    // Another process may have rotated the token while this one waited for the lock.
+    const current = (await loadAuth()).auth[entryKey] ?? e
+    const wanted = (e.refresh_token ?? e.refresh)?.trim()
+    const currentRefresh = (current.refresh_token ?? current.refresh)?.trim()
+    // Another waiter already rotated this login: use the access token it saved.
+    if (current.key && wanted && currentRefresh && currentRefresh !== wanted) return current.key
+    const refreshToken = currentRefresh
+    if (!refreshToken) return undefined
+    const clientId = current.oidc_client_id?.trim() || entryKey.split("::").pop()?.trim() || DEFAULT_CLIENT_ID
+    const res = await fetch(TOKEN_URL, {
+      method: "POST",
+      signal: AbortSignal.timeout(15_000),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "refresh_token", client_id: clientId, refresh_token: refreshToken }),
+    }).catch(() => undefined)
+    if (!res?.ok) return undefined
+    const t: any = await res.json().catch(() => undefined)
+    const access = typeof t?.access_token === "string" ? t.access_token.trim() : ""
+    if (!access) return undefined
+    const exp = Number(t.expires_in) > 0 ? Date.now() + Number(t.expires_in) * 1000 : (expiresAt({ key: access }) ?? Date.now() + 3_600_000)
+    const rotated = typeof t.refresh_token === "string" ? t.refresh_token : undefined
+    // The server has already invalidated the old refresh token. Don't use the new one until auth.json has it.
+    await persistRefresh(entryKey, access, exp, rotated, typeof t.id_token === "string" ? t.id_token : undefined)
+    return access
+  })
 }
 
 /** Re-reads so another login isn't lost, writes the journal, then replaces auth.json. Retries a locked file. */

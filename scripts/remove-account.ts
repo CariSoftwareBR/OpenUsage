@@ -66,18 +66,18 @@ async function list() {
 /**
  * "claude2", "claude-work", ".claude-2" or a full path -> the account folder in home; undefined when it isn't one.
  * Any extra folder the widgets show counts (also ones made by hand, like ".claude2"), and so does a leftover
- * ".claude-<name>" from add-account.ts; never the main account's folder.
+ * command from add-account.ts that still points at the folder. A home folder that merely looks like one
+ * (".claude-backup") is left alone. Never the main account's folder.
  */
 async function resolveDir(kind: Kind, arg: string): Promise<string | undefined> {
-  const k = KINDS[kind]
   const home = homedir()
   const profiles = (await PROVIDERS[kind].profiles?.().catch(() => [])) ?? []
   const asPath = arg.startsWith(".") || /[\\/]/.test(arg) ? resolve(home, arg) : undefined
   const dir = asPath ?? commandTarget(kind, arg) ?? accountDir(kind, arg)
   if (!dir || !same(dirname(dir), home) || same(dir, mainDir(kind))) return undefined
   if (profiles.some((p) => same(p, dir))) return dir
-  const name = basename(dir).toLowerCase()
-  return name.startsWith(`${k.prefix}-`) && name.length > k.prefix.length + 1 ? dir : undefined
+  // Leftover shim from add-account.ts, even if the session file is already gone.
+  return commandsFor(kind, dir).length ? dir : undefined
 }
 
 /** The folder an existing command (e.g. "claude2") opens, whatever its folder is called. */
