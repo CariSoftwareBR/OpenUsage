@@ -6,6 +6,7 @@ import { copilot } from "./copilot.ts"
 import { cursor } from "./cursor.ts"
 import { devin } from "./devin.ts"
 import { grok } from "./grok.ts"
+import { kimi } from "./kimi.ts"
 import { kilo } from "./kilo.ts"
 import { ollama } from "./ollama.ts"
 import { opencodeGo } from "./opencode-go.ts"
@@ -21,6 +22,7 @@ export const PROVIDERS: Readonly<Record<ProviderId, Provider>> = {
   codex,
   copilot,
   cursor,
+  kimi,
   kilo,
   "opencode-go": opencodeGo,
   devin,

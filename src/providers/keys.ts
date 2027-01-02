@@ -22,8 +22,8 @@ export interface KeySpec {
   readonly envs: readonly string[]
   /** Other files holding just the key (JSON with apiKey/api_key/key, or the bare key). */
   readonly files: readonly string[]
-  /** Claude Code pointed at this service: ANTHROPIC_BASE_URL on this host, the token beside it. */
-  readonly anthropicHost?: string
+  /** Claude Code pointed at this service: ANTHROPIC_BASE_URL on one of its hosts (a service with one per region), the token beside it. */
+  readonly anthropicHost?: string | readonly string[]
 }
 
 /** Where the key pasted in settings is kept: ~/.config/openusage/<id>.json, on every OS. */
@@ -122,10 +122,10 @@ function pointsAt(baseUrl: unknown, host: string): boolean {
   return hostname === expected || hostname.endsWith(`.${expected}`)
 }
 
-async function fromClaudeCode(host: string): Promise<string | undefined> {
+async function fromClaudeCode(hosts: string | readonly string[]): Promise<string | undefined> {
   const dir = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude")
   const env = (await readJson(join(dir, "settings.json")))?.env
-  if (!pointsAt(env?.ANTHROPIC_BASE_URL, host)) return undefined
+  if (![hosts].flat().some((host) => pointsAt(env?.ANTHROPIC_BASE_URL, host))) return undefined
   return literal(env.ANTHROPIC_AUTH_TOKEN) ?? literal(env.ANTHROPIC_API_KEY)
 }
 
