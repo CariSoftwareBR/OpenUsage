@@ -429,6 +429,11 @@ def short_account(u):
     return m.group(1) if m else ""
 
 
+def pace_on():
+    """Settings → Pace: how much of each limit's time is gone and where it is heading. Off: none of it is drawn."""
+    return settings.get("pace") is not False
+
+
 def time_share(w):
     """How much of a window's time has gone, 0..100, from when it opened to when it resets; None when either end
     is unknown."""
@@ -439,8 +444,9 @@ def time_share(w):
 
 
 def time_mark(w, display):
-    """Where a window's time is on its meter: the share gone, or the share left, like the numbers."""
-    gone = time_share(w)
+    """Where a window's time is on its meter: the share gone, or the share left, like the numbers; nothing while
+    the pace is switched off in Settings."""
+    gone = time_share(w) if pace_on() else None
     if gone is None:
         return None
     return (gone if display == "used" else 100 - gone) / 100
@@ -483,7 +489,7 @@ def tip_text(u, display):
             f"{w['label']}   {round(shown_pct(w, display))}% {'used' if display == 'used' else 'left'}"
             + (f"   ↻ {reset}" if reset else "")
         )
-        gone = time_share(w)
+        gone = time_share(w) if pace_on() else None
         if gone is not None:
             lines.append("   " + pace_text(w, gone, display)[0])
     for x in u.get("extras") or []:
@@ -673,6 +679,10 @@ class Model:
         self.gauge = v
         self.intro = True
         save_setting("gauge", v)
+        self.changed()
+
+    def set_pace(self, on):
+        save_setting("pace", on)
         self.changed()
 
     def run_script(self, name, args, timeout, done, env=None):
@@ -1237,7 +1247,7 @@ def card(u, display, index=0, intro=False):
         box.pack_start(margins(row, top=9 if i == 0 else 8), False, False, 0)
         meter = Meter(w["usedPct"], lv or C["muted"], f"{uid(u)}|{w['label']}", delay=120 + 70 * index, intro=intro, display=display)
         box.pack_start(margins(meter, top=2), False, False, 0)
-        gone = time_share(w)
+        gone = time_share(w) if pace_on() else None
         if gone is not None:
             # Under the limit's bar: how much of its time is gone, and where the limit is heading.
             text, color = pace_text(w, gone, display)
@@ -2008,6 +2018,13 @@ class App(Gtk.Application):
         gauge_note = "For Compact and Strip" if m.layout == "normal" else "Slim meters" if m.gauge == "bar" else "Rings around the numbers"
         root.pack_start(
             margins(option("Gauges", gauge_note, segmented([("ring", "Rings"), ("bar", "Bars")], m.gauge, m.set_gauge)), top=8),
+            False, False, 0,
+        )
+        pace = Gtk.Switch(active=pace_on(), valign=Gtk.Align.CENTER)
+        # Switching rebuilds this dialog, so wait until the switch is done with its own signal.
+        pace.connect("notify::active", lambda w, _p: GLib.idle_add(lambda on=w.get_active(): m.set_pace(on) and False))
+        root.pack_start(
+            margins(option("Pace", "Time gone and where each limit is heading", pace), top=8),
             False, False, 0,
         )
         root.pack_start(margins(divider(), top=16, bottom=14), False, False, 0)

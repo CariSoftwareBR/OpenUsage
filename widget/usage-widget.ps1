@@ -53,6 +53,8 @@ $script:display = if ($state.display) { $state.display } else { 'used' }
 $script:layout = if (@('compact', 'bar') -contains $state.layout) { [string]$state.layout } elseif ($state.layout -eq 'bars') { 'bar' } else { 'normal' }
 # How compact and strip draw a limit: 'ring' or 'bar' (a slim meter).
 $script:gauge = if ($state.gauge -eq 'bar' -or $state.layout -eq 'bars') { 'bar' } else { 'ring' }
+# Settings → Pace: how much of each limit's time is gone and where it is heading. Off: none of it is drawn.
+$script:pace = if ($null -ne $state.pace) { [bool]$state.pace } else { $true }
 # Providers switched off: not fetched and not shown. At the first start only the ones set up on this PC are on;
 # "seen" remembers which were found, so one installed later turns on by itself and one switched off stays off.
 $script:hiddenProviders = @($state.hiddenProviders | Where-Object { $_ })
@@ -460,8 +462,10 @@ function Get-TimeGone($w) {
   [math]::Max([double]0, [math]::Min([double]100, [double]$gone))
 }
 
-# Where a window's time is on its meter: the share gone, or the share left, like the numbers.
+# Where a window's time is on its meter: the share gone, or the share left, like the numbers. Nothing while the
+# pace is switched off in Settings.
 function Get-TimeMark($w) {
+  if (-not $script:pace) { return $null }
   $gone = Get-TimeGone $w
   if ($null -eq $gone) { return $null }
   $share = if ($script:display -eq 'used') { $gone } else { 100 - $gone }
@@ -482,8 +486,9 @@ function Get-Pace($w) {
 }
 
 # "time 41% gone · on pace for 90%": how much of a window's time is gone and where its limit is heading, in red
-# when it won't last to its reset at this pace.
+# when it won't last to its reset at this pace. Nothing while the pace is switched off in Settings.
 function Get-TimeText($w) {
+  if (-not $script:pace) { return $null }
   $gone = Get-TimeGone $w
   if ($null -eq $gone) { return $null }
   $left = $script:display -ne 'used'
@@ -2286,6 +2291,13 @@ function Show-Settings {
           <TextBlock x:Name="GaugeNote" Foreground="$($C.Muted)" FontSize="11"/>
         </StackPanel>
       </DockPanel>
+      <DockPanel Margin="0,8,0,0">
+        <CheckBox x:Name="PaceOpt" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center" AutomationProperties.Name="Pace"/>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock Text="Pace"/>
+          <TextBlock Text="Time gone and where each limit is heading" Foreground="$($C.Muted)" FontSize="11"/>
+        </StackPanel>
+      </DockPanel>
       <Border Height="1" Background="$($C.Divider)" Margin="0,16,0,14"/>
       <TextBlock Style="{StaticResource Caption}" Text="PROVIDERS"/>
       <UniformGrid Columns="2">
@@ -2317,7 +2329,7 @@ $($keyRows -join "`n")
 "@
   $heading = "<Run Foreground=`"$($C.Muted)`" FontFamily=`"Segoe UI Symbol`">&#x2699;</Run>  Settings"
   $d = New-Dialog (New-DialogXaml 'OpenUsage settings' $heading $body 380) @(
-    'UsedOpt', 'LeftOpt', 'NormalOpt', 'CompactOpt', 'BarOpt', 'RingOpt', 'MeterOpt', 'GaugeNote', 'LayoutNote', 'VersionText', 'StatusDot', 'StatusText', 'CheckBtn', 'UpdateBtn')
+    'UsedOpt', 'LeftOpt', 'NormalOpt', 'CompactOpt', 'BarOpt', 'RingOpt', 'MeterOpt', 'PaceOpt', 'GaugeNote', 'LayoutNote', 'VersionText', 'StatusDot', 'StatusText', 'CheckBtn', 'UpdateBtn')
   $dlg = $d.Window
 
   # One switch per provider; the last one left on can't be switched off, so the widget is never empty.
@@ -2424,6 +2436,9 @@ $($keyRows -join "`n")
     Render
   }
   $d.RingOpt.add_Checked($setGauge); $d.MeterOpt.add_Checked($setGauge)
+  $d.PaceOpt.IsChecked = $script:pace
+  $setPace = { $script:pace = [bool]$d.PaceOpt.IsChecked; Set-State @{ pace = $script:pace }; Render }
+  $d.PaceOpt.add_Checked($setPace); $d.PaceOpt.add_Unchecked($setPace)
   $d.UsedOpt.add_Checked($setDisplay); $d.LeftOpt.add_Checked($setDisplay)
   $d.NormalOpt.add_Checked($setLayout); $d.CompactOpt.add_Checked($setLayout); $d.BarOpt.add_Checked($setLayout)
 
