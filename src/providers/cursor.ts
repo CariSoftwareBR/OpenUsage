@@ -233,7 +233,7 @@ function periodWindow(period: any): UsageWindow | undefined {
   const resetsAt = toMillis(period.billingCycleEnd)
   const days = start && resetsAt ? (resetsAt - start) / DAY : undefined
   const label = days && days <= 8 ? "Weekly" : "Billing Cycle"
-  return { label, usedPct: clampPct(usage.totalPercentUsed), resetsAt }
+  return { label, usedPct: clampPct(usage.totalPercentUsed), resetsAt, ...(start ? { startedAt: start } : {}) }
 }
 
 function toUsage(body: any, period?: any): ProviderUsage {

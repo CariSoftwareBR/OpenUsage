@@ -20,6 +20,8 @@ struct UsageWindow: Codable {
   var label: String
   var usedPct: Double
   var resetsAt: Double?
+  /** When it opened, if known: with `resetsAt`, how much of its time is gone. */
+  var startedAt: Double?
 }
 
 struct UsageExtra: Codable {
@@ -124,6 +126,8 @@ final class Model: ObservableObject {
   @Published var layout = ["compact", "bar"].contains(defaults.string(forKey: "layout") ?? "") ? defaults.string(forKey: "layout")! : "normal"
   /** How compact and strip draw a limit: "ring" or "bar" (a slim meter). */
   @Published var gauge = defaults.string(forKey: "gauge") == "bar" ? "bar" : "ring"
+  /** Settings → Pace: how much of each limit's time is gone and where it is heading. */
+  @Published var pace = defaults.object(forKey: "pace") as? Bool ?? true
   @Published var update = UpdateState()
   @Published var keys: [String: KeyInfo] = [:]
   @Published var keysReady = false
@@ -170,6 +174,11 @@ final class Model: ObservableObject {
   func setGauge(_ v: String) {
     gauge = v
     defaults.set(v, forKey: "gauge")
+  }
+
+  func setPace(_ on: Bool) {
+    pace = on
+    defaults.set(on, forKey: "pace")
   }
 
   /** Runs scripts/<name> with node and hands its stdout to `done` on the main thread; nil when it can't start. */
@@ -806,11 +815,15 @@ struct Meter: View {
   var width: CGFloat? = nil
   var height: CGFloat = 4
   var delay: Double = 0
+  /** A hairline across the track (0..1): where a window's time is. */
+  var mark: CGFloat? = nil
+  /** A limit's meter stays full from 100% and glows from 80%; one that only shows a share (the time gone) does neither. */
+  var limit = true
   @StateObject private var appeared = LocalState(false)
 
   var body: some View {
     // A used-up limit stays full (in red), whether numbers show used or left.
-    let value = used >= 100 ? 100 : max(0, min(100, display == "used" ? used : 100 - used))
+    let value = limit && used >= 100 ? 100 : max(0, min(100, display == "used" ? used : 100 - used))
     let p = appeared.value ? CGFloat(value / 100) : 0
     GeometryReader { g in
       ZStack(alignment: .leading) {
@@ -819,9 +832,17 @@ struct Meter: View {
           Capsule()
             .fill(LinearGradient(colors: [color.opacity(0.55), color], startPoint: .leading, endPoint: .trailing))
             .frame(width: max(height, g.size.width * p))
-            .modifier(Glow(on: used >= 80, color: color, radius: 4))
+            .modifier(Glow(on: limit && used >= 80, color: color, radius: 4))
+        }
+        // A hairline over the track and its fill, a little past their edges: centred on its share, kept inside them.
+        // An overlay, so that the track keeps its height and stays where the Meter puts it.
+        if let mark = mark {
+          Color.clear.frame(width: 1.5, height: height)
+            .overlay(Rectangle().fill(C.text).frame(width: 1.5, height: height + 4))
+            .offset(x: min(max(g.size.width * mark, 0.75), max(0.75, g.size.width - 0.75)) - 0.75)
         }
       }
+      .frame(width: g.size.width, height: height)
     }
     .frame(width: width, height: height)
     .animation(.easeOut(duration: 0.55), value: p)
@@ -842,10 +863,53 @@ func isOut(_ w: UsageWindow) -> Bool {
   w.usedPct >= 100 && (w.resetsAt ?? 0) > Date().timeIntervalSince1970 * 1000
 }
 
+// ---- time: how much of each window is gone, and where its limit is heading ----------------------------------
+
+/** How much of a window's time has gone, 0..100, from when it opened to when it resets; nil when either end is unknown. */
+func timeGone(_ w: UsageWindow) -> Double? {
+  guard let start = w.startedAt, let end = w.resetsAt, end > start else { return nil }
+  return max(0, min(100, (Date().timeIntervalSince1970 * 1000 - start) / (end - start) * 100))
+}
+
+/** Where a window's time is on its meter: the share gone, or the share left, like the numbers; nothing while the pace is switched off in Settings. */
+func timeMark(_ w: UsageWindow, _ display: String, _ pace: Bool) -> Double? {
+  guard pace, let gone = timeGone(w) else { return nil }
+  return (display == "used" ? gone : 100 - gone) / 100
+}
+
+/**
+ * At a limit's pace so far: the percent used by the time it resets, and when it runs out if that is over 100.
+ * Nil before the window is 2% old (too soon to say), once it has reset, been used up or left untouched.
+ */
+func pace(_ w: UsageWindow) -> (byReset: Double, runsOut: Double?)? {
+  guard let gone = timeGone(w), gone >= 2, w.usedPct > 0, w.usedPct < 100, let start = w.startedAt, let end = w.resetsAt,
+        Date().timeIntervalSince1970 * 1000 < end else { return nil }
+  let byReset = w.usedPct / gone * 100
+  return (byReset, byReset > 100 ? start + (end - start) * (100 / byReset) : nil)
+}
+
+/** "time 41% gone  ·  on pace for 90%", in red when the limit won't last to its reset at this pace. */
+func timeText(_ w: UsageWindow, _ display: String) -> (text: String, color: Color)? {
+  guard let gone = timeGone(w) else { return nil }
+  let left = display != "used"
+  var parts = ["time \(Int((left ? 100 - gone : gone).rounded()))% \(left ? "left" : "gone")"]
+  var color = C.muted
+  if let p = pace(w) {
+    if let at = p.runsOut {
+      parts.append("runs out \(formatResetShort(at))")
+      color = C.error
+    } else {
+      parts.append("on pace for \(Int((left ? 100 - p.byReset : p.byReset).rounded()))%" + (left ? " left" : ""))
+    }
+  }
+  return (parts.joined(separator: "  \u{00B7}  "), color)
+}
+
 /** 5h ▬▬▬▬▭▭ 72% */
 struct MeterLine: View {
   let w: UsageWindow
   let display: String
+  let pace: Bool
   let accent: Color
   let length: CGFloat
   let index: Int
@@ -860,7 +924,7 @@ struct MeterLine: View {
           .frame(minWidth: length + 32, alignment: .leading)
           .padding(.leading, 3)
       } else {
-        Meter(used: w.usedPct, display: display, color: lv ?? accent, width: length, height: 5, delay: 0.12 + 0.07 * Double(index))
+        Meter(used: w.usedPct, display: display, color: lv ?? accent, width: length, height: 5, delay: 0.12 + 0.07 * Double(index), mark: timeMark(w, display, pace).map { CGFloat($0) })
           .padding(.leading, 3)
           .padding(.trailing, 5)
         Text("\(Int(shown(w, display).rounded()))%").font(.system(size: 11, weight: .semibold)).foregroundColor(lv ?? C.text)
@@ -921,6 +985,7 @@ struct HeaderButton: View {
 struct Card: View {
   let u: ProviderUsage
   let display: String
+  let pace: Bool
   var index = 0
 
   var body: some View {
@@ -961,6 +1026,14 @@ struct Card: View {
         }
         .padding(.top, i == 0 ? 9 : 8)
         Meter(used: w.usedPct, display: display, color: lv ?? C.muted, delay: 0.12 + 0.07 * Double(index)).padding(.top, 5)
+        // Under the limit's bar: how much of its time is gone, and where the limit is heading.
+        if pace, let gone = timeGone(w), let t = timeText(w, display) {
+          HStack(spacing: 8) {
+            Meter(used: gone, display: display, color: C.muted, height: 3, delay: 0.12 + 0.07 * Double(index), limit: false)
+            Text(t.text).font(.system(size: 11)).foregroundColor(t.color).lineLimit(1)
+          }
+          .padding(.top, 5)
+        }
       }
       ForEach(Array(u.extras.enumerated()), id: \.offset) { i, x in
         HStack {
@@ -1019,13 +1092,14 @@ func shortAccount(_ u: ProviderUsage) -> String {
 }
 
 /** Everything the ring leaves out: every limit with its reset, the plan and any error. */
-func tipText(_ u: ProviderUsage, _ display: String) -> String {
+func tipText(_ u: ProviderUsage, _ display: String, _ pace: Bool) -> String {
   var lines = [(u.account ?? u.name) + (u.plan.map { "   " + $0.uppercased() } ?? "")]
   for w in u.windows {
     let reset = formatReset(w.resetsAt, withDate: !w.label.contains("Hour"))
     lines.append(
       "\(w.label)   \(Int(shown(w, display).rounded()))% \(display == "used" ? "used" : "left")"
         + (reset.isEmpty ? "" : "   \u{21BB} \(reset)"))
+    if pace, let t = timeText(w, display) { lines.append("   " + t.text) }
   }
   for x in u.extras { lines.append("\(x.label)   \(x.value)") }
   if let e = u.error { lines.append(e) }
@@ -1036,6 +1110,7 @@ func tipText(_ u: ProviderUsage, _ display: String) -> String {
 struct Ring: View {
   let u: ProviderUsage
   let display: String
+  let pace: Bool
   var size: CGFloat = 42
   var t: CGFloat = 4
   /** The strip puts the provider's mark in the middle, in this color. */
@@ -1051,9 +1126,15 @@ struct Ring: View {
     ZStack {
       Circle().stroke(C.track, lineWidth: t).frame(width: size - t, height: size - t)
       if both { Circle().stroke(C.track, lineWidth: t).frame(width: inner - t, height: inner - t) }
-      if let long = s.long { arc(long, diameter: size - t, width: t, color: level(long.usedPct) ?? C.muted) }
+      if let long = s.long {
+        arc(long, diameter: size - t, width: t, color: level(long.usedPct) ?? C.muted)
+        // Where the window's time is: a tick across its arc.
+        if let p = timeMark(long, display, pace) { tick(diameter: size - t, p: p, width: t) }
+      }
       if let short = s.short {
-        arc(short, diameter: (both ? inner : size) - t, width: t, color: level(short.usedPct) ?? C.text)
+        let d = (both ? inner : size) - t
+        arc(short, diameter: d, width: t, color: level(short.usedPct) ?? C.text)
+        if let p = timeMark(short, display, pace) { tick(diameter: d, p: p, width: t) }
       }
       if s.short == nil && s.long == nil {
         Text("!").font(.system(size: 13, weight: .semibold)).foregroundColor(C.warn)
@@ -1079,12 +1160,20 @@ struct Ring: View {
       .opacity(p < 0.01 ? 0 : 1)
       .animation(.easeOut(duration: 0.55), value: p)
   }
+
+  /// A short line across a ring at fraction `p` of its turn, from the top like the arcs: where a window's time is.
+  func tick(diameter: CGFloat, p: Double, width: CGFloat) -> some View {
+    Capsule().fill(C.text).frame(width: 1.5, height: width + 3)
+      .offset(y: -diameter / 2)
+      .rotationEffect(.degrees(360 * p))
+  }
 }
 
 /** One line per account: ring, name with plan and next reset, then the 5h / weekly numbers on the right. */
 struct AccountRow: View {
   let u: ProviderUsage
   let display: String
+  let pace: Bool
   @StateObject private var hover = LocalState(false)
 
   var body: some View {
@@ -1102,7 +1191,7 @@ struct AccountRow: View {
       return (parts.joined(separator: "  \u{00B7}  "), C.muted)
     }()
     HStack(spacing: 0) {
-      Ring(u: u, display: display)
+      Ring(u: u, display: display, pace: pace)
       VStack(alignment: .leading, spacing: 1) {
         if !title.isEmpty { Text(title).font(.system(size: 13)).lineLimit(1).truncationMode(.tail) }
         if !sub.0.isEmpty {
@@ -1128,7 +1217,7 @@ struct AccountRow: View {
     .padding(EdgeInsets(top: 5, leading: 6, bottom: 5, trailing: 8))
     .background(RoundedRectangle(cornerRadius: 8).fill(hover.value ? C.hover : Color.clear))
     .onHover { hover.value = $0 }
-    .help(tipText(u, display))
+    .help(tipText(u, display, pace))
     .padding(.horizontal, -6)
   }
 }
@@ -1137,6 +1226,7 @@ struct AccountRow: View {
 struct AccountMeterRow: View {
   let u: ProviderUsage
   let display: String
+  let pace: Bool
   let accent: Color
   let index: Int
   @StateObject private var hover = LocalState(false)
@@ -1158,7 +1248,7 @@ struct AccountMeterRow: View {
       HStack(spacing: 6) {
         if !ws.isEmpty {
           ForEach(Array(ws.enumerated()), id: \.offset) { _, w in
-            MeterLine(w: w, display: display, accent: accent, length: ws.count == 1 ? 112 : 36, index: index)
+            MeterLine(w: w, display: display, pace: pace, accent: accent, length: ws.count == 1 ? 112 : 36, index: index)
           }
         } else if let x = u.extras.first {
           Text(x.label.lowercased()).font(.system(size: 11)).foregroundColor(C.muted)
@@ -1173,7 +1263,7 @@ struct AccountMeterRow: View {
     .background(RoundedRectangle(cornerRadius: 6).fill(hover.value ? C.hover : Color.clear))
     .animation(.easeOut(duration: 0.16), value: hover.value)
     .onHover { hover.value = $0 }
-    .help(tipText(u, display))
+    .help(tipText(u, display, pace))
     .padding(.horizontal, -6)
   }
 }
@@ -1197,6 +1287,7 @@ func groups(_ data: [ProviderUsage]) -> [ProviderGroup] {
 struct CompactCard: View {
   let g: ProviderGroup
   let display: String
+  let pace: Bool
   var gauge = "ring"
   var index = 0
 
@@ -1213,9 +1304,9 @@ struct CompactCard: View {
       VStack(alignment: .leading, spacing: 0) {
         ForEach(g.accounts, id: \.uid) { u in
           if gauge == "bar" {
-            AccountMeterRow(u: u, display: display, accent: accents[g.id] ?? C.text, index: index)
+            AccountMeterRow(u: u, display: display, pace: pace, accent: accents[g.id] ?? C.text, index: index)
           } else {
-            AccountRow(u: u, display: display)
+            AccountRow(u: u, display: display, pace: pace)
           }
         }
       }
@@ -1240,6 +1331,7 @@ func blocked(_ s: Slots) -> UsageWindow? {
 struct StripChip: View {
   let u: ProviderUsage
   let display: String
+  let pace: Bool
   let gauge: String
   let index: Int
   @StateObject private var hover = LocalState(false)
@@ -1255,7 +1347,7 @@ struct StripChip: View {
           .background(Circle().fill(C.card))
         meters(ws, accent)
       } else {
-        Ring(u: u, display: display, size: 32, t: 3, mark: accent)
+        Ring(u: u, display: display, pace: pace, size: 32, t: 3, mark: accent)
         numbers(s)
       }
     }
@@ -1264,7 +1356,7 @@ struct StripChip: View {
     .scaleEffect(hover.value ? 1.06 : 1)
     .animation(.spring(response: 0.25, dampingFraction: 0.55), value: hover.value)
     .onHover { hover.value = $0 }
-    .help(tipText(u, display))
+    .help(tipText(u, display, pace))
     // Numbers kept from a failed refresh fade back a little.
     .opacity(u.error != nil && !ws.isEmpty ? 0.55 : 1)
     .modifier(Intro(index: index))
@@ -1281,7 +1373,7 @@ struct StripChip: View {
     VStack(alignment: .leading, spacing: 0) {
       if !ws.isEmpty {
         ForEach(Array(ws.enumerated()), id: \.offset) { _, w in
-          MeterLine(w: w, display: display, accent: accent, length: 46, index: index)
+          MeterLine(w: w, display: display, pace: pace, accent: accent, length: 46, index: index)
         }
         if ws.count == 1 && !who(ws).isEmpty {
           Text(who(ws)).font(.system(size: 10)).foregroundColor(C.muted)
@@ -1341,7 +1433,7 @@ struct StripView: View {
         if i > 0 && shown[i - 1].id != u.id {
           Rectangle().fill(C.divider).frame(width: 1, height: 20).padding(.horizontal, 3)
         }
-        StripChip(u: u, display: m.display, gauge: m.gauge, index: i)
+        StripChip(u: u, display: m.display, pace: m.pace, gauge: m.gauge, index: i)
       }
       if shown.isEmpty {
         Text(m.refreshing ? "Loading..." : "No data").font(.system(size: 12)).foregroundColor(C.muted)
@@ -1485,8 +1577,14 @@ struct SettingsView: View {
       }
       .padding(.top, 8)
       .modifier(Intro(index: 4, step: 0.03))
+      option("Pace", "Time gone and where each limit is heading") {
+        Toggle("", isOn: Binding(get: { m.pace }, set: { m.setPace($0) }))
+          .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+      }
+      .padding(.top, 8)
+      .modifier(Intro(index: 5, step: 0.03))
       Rectangle().fill(C.divider).frame(height: 1).padding(.top, 16).padding(.bottom, 14)
-      caption("PROVIDERS").modifier(Intro(index: 5, step: 0.03))
+      caption("PROVIDERS").modifier(Intro(index: 6, step: 0.03))
       LazyVGrid(columns: [GridItem(.flexible(), spacing: 20), GridItem(.flexible())], alignment: .leading, spacing: 8) {
         ForEach(providerNames, id: \.id) { p in
           let on = !m.hiddenProviders.contains(p.id)
@@ -1501,13 +1599,13 @@ struct SettingsView: View {
           }
         }
       }
-      .modifier(Intro(index: 6, step: 0.03))
+      .modifier(Intro(index: 7, step: 0.03))
       Rectangle().fill(C.divider).frame(height: 1).padding(.top, 14).padding(.bottom, 14)
-      caption("API KEYS").modifier(Intro(index: 7, step: 0.03))
+      caption("API KEYS").modifier(Intro(index: 8, step: 0.03))
       Text("Found by itself when OpenCode, Kilo, Crush or Claude Code already use one; otherwise add it here.")
         .font(.system(size: 11.5)).foregroundColor(C.muted).fixedSize(horizontal: false, vertical: true)
         .padding(.bottom, 10)
-        .modifier(Intro(index: 8, step: 0.03))
+        .modifier(Intro(index: 9, step: 0.03))
       ForEach(Array(keyedProviders.enumerated()), id: \.element) { i, pid in
         let k = m.keys[pid]
         HStack(spacing: 6) {
@@ -1522,10 +1620,10 @@ struct SettingsView: View {
           DialogButton(title: k?.source != nil ? "Change" : "Add key", enabled: k != nil || m.keysReady) { askKey(pid) }
         }
         .padding(.bottom, 10)
-        .modifier(Intro(index: 9 + i, step: 0.03))
+        .modifier(Intro(index: 10 + i, step: 0.03))
       }
       Rectangle().fill(C.divider).frame(height: 1).padding(.top, 4).padding(.bottom, 14)
-      caption("ABOUT").modifier(Intro(index: 12, step: 0.03))
+      caption("ABOUT").modifier(Intro(index: 13, step: 0.03))
       HStack(spacing: 12) {
         Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 40, height: 40)
         VStack(alignment: .leading, spacing: 1) {
@@ -1631,10 +1729,10 @@ struct WidgetView: View {
       VStack(spacing: 8) {
         if m.layout == "compact" {
           ForEach(Array(groups(m.shown).enumerated()), id: \.element.id) { i, g in
-            CompactCard(g: g, display: m.display, gauge: m.gauge, index: i)
+            CompactCard(g: g, display: m.display, pace: m.pace, gauge: m.gauge, index: i)
           }
         } else {
-          ForEach(Array(m.shown.enumerated()), id: \.element.uid) { i, u in Card(u: u, display: m.display, index: i) }
+          ForEach(Array(m.shown.enumerated()), id: \.element.uid) { i, u in Card(u: u, display: m.display, pace: m.pace, index: i) }
         }
       }
       Rectangle().fill(C.divider).frame(height: 1).padding(.top, 10).padding(.bottom, 6)

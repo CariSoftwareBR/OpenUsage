@@ -218,19 +218,21 @@ As on the other systems, a provider with an `"error"` field only means the user 
 ```
 
 - **↻** is when the 5-hour limit resets (or the weekly one, when there is no 5-hour limit).
+- A **tick** across a ring or a bar is where the window's time is: a quarter of the way round, a quarter of the 5 hours is gone. Fill past the tick means you are using the limit faster than its window renews. Like the numbers, it shows the time gone or the time left.
 - Colors follow the used share: **orange** from 50%, **red** from 80%. A used-up limit is a **full red ring** in both Used and Left.
 - Providers you are not signed in to are left out; the Normal layout shows them with a hint on how to sign in.
 - An account whose login needs attention (expired token, say) shows **!** and the reason.
 
-Hover a line to see every limit with its reset time, the plan and any error.
+Hover a line to see every limit with its reset time and its **pace**: how much of the window's time is gone and, if usage keeps at this pace, what will be used by the time it resets (**on pace for 90%**) or when it runs out (**runs out Wed 14:00**, in red). The Normal layout has the same under every bar, with the time as a thin second bar. Nothing is said for the first 2% of a window (too soon to tell), for an untouched limit, or for a limit with no length of its own (a balance, a count of calls). All of it can be switched off in Settings (**Pace**).
 
 ### Settings
 
-<img src="docs/settings.png" alt="OpenUsage settings: numbers, layout, gauges, a switch per provider, API keys, version and updates" width="380">
+<img src="docs/settings.png" alt="OpenUsage settings: numbers, layout, gauges, pace, a switch per provider, API keys, version and updates" width="380">
 
 - **Numbers:** **Used** or **Left**, the default for every limit.
-- **Layout:** **Compact** (a card per provider, a line per account: the ring, the plan and next reset, then the 5h / weekly numbers), **Normal** (a card per account with a bar per limit) or **Strip** (one slim pill, a chip per account with the provider's logo; drag it anywhere, its ⟳ and ⚙ light up under the pointer). Compact and Strip leave out providers you are not signed in to; Normal keeps them with a hint on how to sign in. A used-up limit is always a full red ring, even when showing what is left. On the right half of the screen the widget keeps its right edge in place, so the strip grows leftward.
+- **Layout:** **Compact** (a card per provider, a line per account: the ring, the plan and next reset, then the 5h / weekly numbers), **Normal** (a card per account with a bar per limit, and under each bar a thin one with how much of the limit's time is gone and where it is heading) or **Strip** (one slim pill, a chip per account with the provider's logo; drag it anywhere, its ⟳ and ⚙ light up under the pointer). Compact and Strip leave out providers you are not signed in to; Normal keeps them with a hint on how to sign in. A used-up limit is always a full red ring, even when showing what is left. On the right half of the screen the widget keeps its right edge in place, so the strip grows leftward.
 - **Gauges:** **Rings** or **Bars**, for Compact and Strip. With bars each account in Compact takes a single short line: its name and a slim bar per limit.
+- **Pace:** on or off, on by default. On, a **tick** across each ring or bar shows where the window's time is, the tooltip of every line says how much of the time is gone and where the limit is heading, and the Normal layout adds a thin second bar under every limit with the same. Off, only the numbers remain.
 - **Providers (Windows):** a switch per provider. The first time, only the tools found on the PC are on; each start looks again and turns on any tool installed since, while one you switched off stays off. A provider added by an update starts off unless its tool is found. Switch any of them on or off by hand; one switched off is no longer fetched or shown. The last one left on can't be switched off. (On macOS and Linux the widget shows the tools it finds.)
 - **API keys:** OpenRouter and Z.ai, the services without a CLI sign-in. Each row says where its key was found (OpenCode, Kilo, Crush, Claude Code, an environment variable) or that there is none yet. **Add key** checks the key with the service before keeping it (in `~/.config/openusage/`, on this computer only) and turns the provider on; **Remove** forgets it. On Windows, switching on one with no key asks for it.
 - **About:** the version and commit in use. The widget looks for a new version when it starts and once a day. **Update now** pulls it (`git pull --ff-only`) and restarts the widget; on macOS the app is rebuilt first. A copy installed from the ZIP (without Git) can't update itself: download it again.

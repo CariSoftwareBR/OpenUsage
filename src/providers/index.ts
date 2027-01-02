@@ -11,7 +11,7 @@ import { ollama } from "./ollama.ts"
 import { opencodeGo } from "./opencode-go.ts"
 import { openrouter } from "./openrouter.ts"
 import { zai } from "./zai.ts"
-import { failed, ProviderError, type Provider, type ProviderId, type ProviderUsage } from "./types.ts"
+import { failed, ProviderError, windowStart, type Provider, type ProviderId, type ProviderUsage } from "./types.ts"
 
 export * from "./types.ts"
 
@@ -43,7 +43,9 @@ export async function fetchUsage(id: ProviderId, signal?: AbortSignal, profile?:
   const key = profile ? `${id}:${basename(profile)}` : id
   // Without a known account, the folder name is what tells two cards apart.
   const name = profile && !account ? `${usage.name} (${basename(profile)})` : usage.name
-  return { ...usage, key, name, ...(account ? { account } : {}) }
+  // A window whose start the provider did not read gets it from its label and its reset.
+  const windows = usage.windows.map((w) => (w.startedAt == null ? { ...w, startedAt: windowStart(w.label, w.resetsAt) } : w))
+  return { ...usage, key, name, ...(account ? { account } : {}), windows }
 }
 
 /** One result per signed-in account: the default one first, then any extra profiles. */

@@ -429,6 +429,57 @@ def short_account(u):
     return m.group(1) if m else ""
 
 
+def pace_on():
+    """Settings → Pace: how much of each limit's time is gone and where it is heading. Off: none of it is drawn."""
+    return settings.get("pace") is not False
+
+
+def time_share(w):
+    """How much of a window's time has gone, 0..100, from when it opened to when it resets; None when either end
+    is unknown."""
+    start, end = w.get("startedAt"), w.get("resetsAt")
+    if start is None or end is None or end <= start:
+        return None
+    return max(0.0, min(100.0, (time.time() * 1000 - start) / (end - start) * 100))
+
+
+def time_mark(w, display):
+    """Where a window's time is on its meter: the share gone, or the share left, like the numbers; nothing while
+    the pace is switched off in Settings."""
+    gone = time_share(w) if pace_on() else None
+    if gone is None:
+        return None
+    return (gone if display == "used" else 100 - gone) / 100
+
+
+def pace_of(w, gone):
+    """At a limit's pace so far: (percent used by the time it resets, when it runs out if that is over 100).
+    None before the window is 2% old (too soon to say), once it has reset, been used up or left untouched."""
+    used = w["usedPct"]
+    if gone < 2 or used <= 0 or used >= 100 or time.time() * 1000 >= w["resetsAt"]:
+        return None
+    by_reset = used / gone * 100
+    start, end = w["startedAt"], w["resetsAt"]
+    return by_reset, (start + (end - start) * (100 / by_reset) if by_reset > 100 else None)
+
+
+def pace_text(w, gone, display):
+    """"time 41% gone  ·  on pace for 90%": how much of a window's time is gone and where its limit is heading,
+    in red when it won't last to its reset at this pace."""
+    left = display != "used"
+    parts = [f"time {round(100 - gone if left else gone)}% {'left' if left else 'gone'}"]
+    color = C["muted"]
+    pace = pace_of(w, gone)
+    if pace:
+        by_reset, runs_out = pace
+        if runs_out:
+            parts.append(f"runs out {format_reset_short(runs_out)}")
+            color = C["error"]
+        else:
+            parts.append(f"on pace for {round(100 - by_reset if left else by_reset)}%{' left' if left else ''}")
+    return "  ·  ".join(parts), color
+
+
 def tip_text(u, display):
     """Everything the ring leaves out: every limit with its reset, the plan and any error."""
     lines = [(u.get("account") or u["name"]) + (f"   {u['plan'].upper()}" if u.get("plan") else "")]
@@ -438,6 +489,9 @@ def tip_text(u, display):
             f"{w['label']}   {round(shown_pct(w, display))}% {'used' if display == 'used' else 'left'}"
             + (f"   ↻ {reset}" if reset else "")
         )
+        gone = time_share(w) if pace_on() else None
+        if gone is not None:
+            lines.append("   " + pace_text(w, gone, display)[0])
     for x in u.get("extras") or []:
         lines.append(f"{x['label']}   {x['value']}")
     if u.get("error"):
@@ -625,6 +679,10 @@ class Model:
         self.gauge = v
         self.intro = True
         save_setting("gauge", v)
+        self.changed()
+
+    def set_pace(self, on):
+        save_setting("pace", on)
         self.changed()
 
     def run_script(self, name, args, timeout, done, env=None):
@@ -876,16 +934,19 @@ meter_state = {}
 class Meter(Gtk.DrawingArea):
     """A rounded track whose fill slides to its value in a gradient of its color, and breathes a glow from 80%."""
 
-    def __init__(self, used, color, key=None, width=-1, height=4, delay=0, intro=False, display="used"):
+    def __init__(self, used, color, key=None, width=-1, height=4, delay=0, intro=False, display="used", mark=None, limit=True):
+        """`mark` (0..1) is a hairline across the track: where a window's time is. A limit's meter is full from 100%
+        and breathes a glow from 80%; `limit=False` for one that only shows a share, like the time gone."""
         super().__init__()
         self.used, self.color, self.h = used, color, height
-        self.hot = used >= 80
+        self.hot = limit and used >= 80
+        self.mark = mark
         pad = 3 if self.hot else 0
         self.pad = pad
         self.set_size_request(width, height + 2 * pad)
         self.set_valign(Gtk.Align.CENTER)
         shown = used if display == "used" else 100 - used
-        target = (100 if used >= 100 else max(0, min(100, shown))) / 100
+        target = (100 if limit and used >= 100 else max(0, min(100, shown))) / 100
         self.start = 0 if intro or key is None else meter_state.get(key, 0)
         if key is not None:
             meter_state[key] = target
@@ -917,25 +978,30 @@ class Meter(Gtk.DrawingArea):
         self.capsule(cr, x, y, w, h)
         cr.fill()
         fw = w * self.value
-        if fw <= 0:
-            return
-        fw = max(h, fw)
-        r, g, b = rgb(self.color)
-        if self.hot:
-            a = 0.12 + 0.3 * pulse(time.monotonic() - self.t0)
-            for grow in (3, 1.5):
-                cr.set_source_rgba(r, g, b, a / 2)
-                self.capsule(cr, x - grow, y - grow, fw + 2 * grow, h + 2 * grow)
-                cr.fill()
-        if cairo is None:
-            cr.set_source_rgb(r, g, b)
-        else:
-            grad = cairo.LinearGradient(x, 0, x + fw, 0)
-            grad.add_color_stop_rgba(0, r, g, b, 0.55)
-            grad.add_color_stop_rgba(1, r, g, b, 1)
-            cr.set_source(grad)
-        self.capsule(cr, x, y, fw, h)
-        cr.fill()
+        if fw > 0:
+            fw = max(h, fw)
+            r, g, b = rgb(self.color)
+            if self.hot:
+                a = 0.12 + 0.3 * pulse(time.monotonic() - self.t0)
+                for grow in (3, 1.5):
+                    cr.set_source_rgba(r, g, b, a / 2)
+                    self.capsule(cr, x - grow, y - grow, fw + 2 * grow, h + 2 * grow)
+                    cr.fill()
+            if cairo is None:
+                cr.set_source_rgb(r, g, b)
+            else:
+                grad = cairo.LinearGradient(x, 0, x + fw, 0)
+                grad.add_color_stop_rgba(0, r, g, b, 0.55)
+                grad.add_color_stop_rgba(1, r, g, b, 1)
+                cr.set_source(grad)
+            self.capsule(cr, x, y, fw, h)
+            cr.fill()
+        if self.mark is not None:
+            # A hairline over the track and its fill, a little past their edges: centred on its share, kept inside them.
+            at = x + min(max(w * self.mark, 0.75), max(0.75, w - 0.75))
+            cr.set_source_rgb(*rgb(C["text"]))
+            cr.rectangle(at - 0.75, y - 2, 1.5, h + 4)
+            cr.fill()
 
 
 # Where each ring was last drawn, so a rebuilt ring moves from there to its new value.
@@ -954,6 +1020,7 @@ class Ring(Gtk.DrawingArea):
         self.set_size_request(size + 8, size + 8)
         self.set_valign(Gtk.Align.CENTER)
         self.key = uid(u)
+        self.display = display
         self.short, self.long = slots(u)
         # A used-up limit is always a full ring (in red), whether numbers show used or left.
         target = lambda w: 0 if w is None else (100 if w["usedPct"] >= 100 else max(0, min(100, shown_pct(w, display))))
@@ -1016,6 +1083,22 @@ class Ring(Gtk.DrawingArea):
             arc(s, self.progress[0], level(self.long["usedPct"]) or C["muted"])
         if self.short is not None:
             arc(inner if both else s, self.progress[1], level(self.short["usedPct"]) or C["text"])
+
+        # Where each window's time is: a tick across its arc.
+        def tick(d, p):
+            a = -math.pi / 2 + 2 * math.pi * p
+            r = (d - t) / 2
+            cr.set_source_rgb(*rgb(C["text"]))
+            cr.set_line_width(1.5)
+            cr.move_to(c + (r - t / 2 - 1.5) * math.cos(a), c + (r - t / 2 - 1.5) * math.sin(a))
+            cr.line_to(c + (r + t / 2 + 1.5) * math.cos(a), c + (r + t / 2 + 1.5) * math.sin(a))
+            cr.stroke()
+
+        for w, d in ((self.long, s), (self.short, inner if both else s)):
+            p = time_mark(w, self.display) if w is not None else None
+            if p is not None:
+                tick(d, p)
+
         if self.mark is not None and (self.short is not None or self.long is not None):
             ms = round(s * 0.4)
             cr.set_source_surface(self.mark, c - ms / 2, c - ms / 2)
@@ -1164,6 +1247,17 @@ def card(u, display, index=0, intro=False):
         box.pack_start(margins(row, top=9 if i == 0 else 8), False, False, 0)
         meter = Meter(w["usedPct"], lv or C["muted"], f"{uid(u)}|{w['label']}", delay=120 + 70 * index, intro=intro, display=display)
         box.pack_start(margins(meter, top=2), False, False, 0)
+        gone = time_share(w) if pace_on() else None
+        if gone is not None:
+            # Under the limit's bar: how much of its time is gone, and where the limit is heading.
+            text, color = pace_text(w, gone, display)
+            line = hbox(8)
+            line.pack_start(
+                Meter(gone, C["muted"], f"{uid(u)}|{w['label']}|t", height=3, delay=120 + 70 * index, intro=intro, display=display, limit=False),
+                True, True, 0,
+            )
+            line.pack_start(label(span(text, 11, color)), False, False, 0)
+            box.pack_start(margins(line, top=5), False, False, 0)
     for i, x in enumerate(u.get("extras") or []):
         row = hbox(8)
         row.pack_start(label(span(x["label"], 12.5, C["muted"]), ellipsize=True), True, True, 0)
@@ -1247,7 +1341,9 @@ def meter_line(u, w, display, accent, length, index, intro):
         back.set_size_request(length + 32, -1)
         line.pack_start(margins(back, left=3), False, False, 0)
         return line
-    meter = Meter(w["usedPct"], lv or accent, f"{uid(u)}|{w['label']}|m", length, 5, 120 + 70 * index, intro, display)
+    meter = Meter(
+        w["usedPct"], lv or accent, f"{uid(u)}|{w['label']}|m", length, 5, 120 + 70 * index, intro, display, mark=time_mark(w, display),
+    )
     line.pack_start(margins(meter, left=3, right=5), False, False, 0)
     pct = label(span(f"{round(shown_pct(w, display))}%", 11, lv or C["text"], "bold"))
     pct.set_size_request(27, -1)
@@ -1922,6 +2018,13 @@ class App(Gtk.Application):
         gauge_note = "For Compact and Strip" if m.layout == "normal" else "Slim meters" if m.gauge == "bar" else "Rings around the numbers"
         root.pack_start(
             margins(option("Gauges", gauge_note, segmented([("ring", "Rings"), ("bar", "Bars")], m.gauge, m.set_gauge)), top=8),
+            False, False, 0,
+        )
+        pace = Gtk.Switch(active=pace_on(), valign=Gtk.Align.CENTER)
+        # Switching rebuilds this dialog, so wait until the switch is done with its own signal.
+        pace.connect("notify::active", lambda w, _p: GLib.idle_add(lambda on=w.get_active(): m.set_pace(on) and False))
+        root.pack_start(
+            margins(option("Pace", "Time gone and where each limit is heading", pace), top=8),
             False, False, 0,
         )
         root.pack_start(margins(divider(), top=16, bottom=14), False, False, 0)
